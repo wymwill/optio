@@ -1,0 +1,10 @@
+build/
+cmake-build-*/
+compile_commands.json
+.cache/
+.vscode/
+.idea/
+.DS_Store
+
+# Private study notes
+notes/
