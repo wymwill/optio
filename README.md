@@ -1,0 +1,140 @@
+# Optio
+
+[![CI](https://github.com/wymwill/optio/actions/workflows/ci.yml/badge.svg)](https://github.com/wymwill/optio/actions/workflows/ci.yml)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
+
+*optio* is Latin for choice or free will, and the root of the word "option".
+
+Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
+Greeks in about 43 ns, solves for implied volatility with a solver that cannot diverge, and
+prices American early exercise with a binomial tree. Every formula is checked against textbook
+values, no arbitrage identities and finite differences, and every number in this README is
+reproduced by one command.
+
+## Design in one page
+
+* **Closed form for European options.** d1, d2, N(d1), N(d2) and n(d1) are computed once and
+  shared by the price and all five Greeks
+* **Implied vol that always converges.** Price rises strictly with vol, so the solver keeps a
+  bracket around the root and only takes a Newton step that stays inside it. Otherwise it
+  bisects. Prices outside the no arbitrage bounds return a reason instead of a number
+* **Binomial tree for American options.** Cox Ross Rubinstein, rolled back in one array, with
+  early exercise checked at every node. It is independent of the closed form, so comparing
+  the two is a real test
+* **No exceptions and no global state.** Failures are return values and every function is pure
+
+```
+               market price                           vol
+                    |                                  |
+                    v                                  v
+          +--------------------+   sigma    +---------------------+
+          |   implied_vol()    |----------->| bs_price_and_greeks |---> price, delta, gamma,
+          | safeguarded Newton |<-----------|  closed form (BSM)  |     vega, theta, rho
+          +--------------------+ price, vega +---------------------+
+                                                       ^
+                                                       | cross check (European)
+                                            +---------------------+
+                                            |  binomial_price()   |---> American price,
+                                            |  CRR tree, O(N^2)   |     early exercise premium
+                                            +---------------------+
+```
+
+The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Verified results
+
+| Gate | Claim | How it is checked |
+|---|---|---|
+| Reference prices | Match published values | Hull Examples 15.6 and 21.1, plus a 12 digit reference (S = K = 100, T = 1, r = 5%, vol = 20%) |
+| Put call parity | Holds to `1e-10` | 480 call and put pairs, in and out of the money, 1 week to 3 years, negative rates, dividends |
+| Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
+| Implied vol | Always converges | Round trip on 816 grid cases, 5.1 price evaluations on average, 23 at worst |
+| American exercise | American at least European, at least intrinsic | Binomial tree on the grid, and an American call without dividends equals the European one |
+| Safety | No memory errors or undefined behavior | Full suite under AddressSanitizer and UndefinedBehaviorSanitizer in CI |
+
+Every test and its tolerance is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+## Quick start
+
+```bash
+git clone https://github.com/wymwill/optio.git
+cd optio
+make test        # Release build and tests
+make sanitize    # Debug build and tests under ASan and UBSan
+make bench       # the throughput table below
+```
+
+Optio needs CMake 3.25 or newer and a C++20 compiler. CI tests Apple clang and GCC. doctest is
+fetched at configure time and there are no other dependencies.
+
+## Command line pricer
+
+Price a put with its Greeks, plus the American price from a 1000 step tree.
+
+```bash
+./build/release/optio --type put --spot 100 --strike 95 --expiry 0.5 --rate 0.04 --div 0.01 \
+                      --vol 0.3 --american 1000
+```
+```
+european     5.336526
+delta        -0.336079
+gamma        0.017143
+vega         25.714507  (0.257145 per vol point)
+theta        -6.492655  (-0.017788 per day)
+rho          -19.472191  (-0.194722 per 1%)
+american     5.420308  (CRR with 1000 steps, early exercise premium 0.083488)
+```
+
+Solve for implied vol from a market price.
+
+```bash
+./build/release/optio --type call --spot 100 --strike 105 --expiry 0.25 --rate 0.04 --market 3.10
+```
+```
+implied vol  0.237206  (23.7206%, 4 iterations)
+```
+
+## Performance
+
+Measured with `make bench` on 100,000 random contracts (strikes 70 to 130, 2.5 weeks to 2
+years, vol 10% to 80%). Each figure is the median of 11 timed passes after a warm up, built
+in Release with `-O3 -mcpu=native` on an Apple M5 Pro with Apple clang 21. Three consecutive
+runs agreed within 3%.
+
+| Operation | ns per call | Calls per second |
+|---|---:|---:|
+| Black Scholes price | 42.7 | 23.4M |
+| Price and 5 Greeks | 42.9 | 23.3M |
+| Implied vol (safeguarded Newton) | 376.6 | 2.7M |
+| American option, CRR with 500 steps | 144,016 | 6.9K |
+
+* Price alone and price with Greeks cost the same. They are one function, and the cost is in
+  the transcendental calls (`exp`, `log`, `erfc`), not the extra multiplications
+* Implied vol averages 5.1 price evaluations, about 74 ns each including the bracket logic
+* The tree does 125,000 node updates at 500 steps, about 1.15 ns each
+
+The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Layout
+
+```
+include/optio/   types, normal, black_scholes, implied_vol, binomial
+src/             implementations
+apps/            optio command line pricer
+bench/           optio_bench throughput benchmark
+tests/           unit and property tests, shared contract grid
+docs/            architecture, verification, benchmarks
+```
+
+## Documentation
+
+| Doc | Contents |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Components, data flow, error handling and build |
+| [Verification](docs/VERIFICATION.md) | Every test, its tolerance and why |
+| [Benchmarks](docs/BENCHMARKS.md) | How the numbers are measured and their caveats |
+
+## Disclaimer
+
+Educational code. Black Scholes assumes constant volatility and frictionless trading, while
+real markets have a volatility smile, jumps and transaction costs. Not investment advice.
