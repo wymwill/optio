@@ -44,6 +44,9 @@ add_library(optio src/black_scholes.cpp src/implied_vol.cpp src/binomial.cpp)
 target_include_directories(optio PUBLIC include)
 target_link_libraries(optio PUBLIC optio_options)
 
+add_executable(optio_cli apps/optio.cpp)
+set_target_properties(optio_cli PROPERTIES OUTPUT_NAME optio)
+target_link_libraries(optio_cli PRIVATE optio)
 
 if(OPTIO_BUILD_TESTS)
   include(FetchContent)
