@@ -47,6 +47,8 @@ target_link_libraries(optio PUBLIC optio_options)
 add_executable(optio_cli apps/optio.cpp)
 set_target_properties(optio_cli PROPERTIES OUTPUT_NAME optio)
 target_link_libraries(optio_cli PRIVATE optio)
+add_executable(optio_bench bench/bench.cpp)
+target_link_libraries(optio_bench PRIVATE optio)
 
 if(OPTIO_BUILD_TESTS)
   include(FetchContent)
@@ -59,7 +61,8 @@ if(OPTIO_BUILD_TESTS)
 
   enable_testing()
   add_executable(optio_tests
-    tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp tests/binomial_test.cpp)
+    tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp
+    tests/binomial_test.cpp)
   target_link_libraries(optio_tests PRIVATE optio doctest::doctest)
   add_test(NAME optio_tests COMMAND optio_tests)
 endif()
