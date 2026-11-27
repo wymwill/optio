@@ -1,0 +1,62 @@
+# Architecture
+
+Optio is a small library with two front ends. Every function is pure. There is no global
+state, no allocation outside the binomial tree and no I/O inside the library.
+
+## Components
+
+| Component | Header | Role |
+|---|---|---|
+| Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q) and input validation |
+| Normal distribution | `optio/normal.hpp` | `norm_pdf` and `norm_cdf`, using `erfc` for tail precision |
+| Black Scholes Merton | `optio/black_scholes.hpp` | European price, five Greeks and no arbitrage bounds |
+| Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
+| Binomial tree | `optio/binomial.hpp` | Cox Ross Rubinstein pricer for American and European exercise |
+
+```
+             apps/optio.cpp (CLI)          bench/optio_bench (throughput)
+                     \                       /
+                      v                     v
+   +--------------------------------------------------------------+
+   |                          liboptio                            |
+   |                                                              |
+   |   implied_vol ---------> black_scholes <-------- binomial    |
+   |   (root finding)         (closed form)        (cross check)  |
+   |          \                    |                    /         |
+   |           +------------> normal, types <----------+          |
+   +--------------------------------------------------------------+
+```
+
+Dependencies only point down. `implied_vol` calls `black_scholes`, and every module uses
+`types` and `normal`. The binomial tree is deliberately independent of the closed form, so
+comparing the two is a real test and not a tautology.
+
+## Data flow
+
+**Price and Greeks.** `bs_price_and_greeks` discounts spot and strike once, computes d1 and
+d2, evaluates N(d1), N(d2) and n(d1) once and derives all six outputs from them. `bs_price`
+is the same call returning only the price, so the two can never disagree.
+
+**Implied volatility.** `implied_vol` validates the inputs and rejects prices outside the no
+arbitrage bounds. It then iterates on `bs_price_and_greeks`. The price gives the error, vega
+gives the Newton step, and the sign of the error shrinks a bracket that always contains the
+root. A Newton step that would leave the bracket becomes a bisection step.
+
+**American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
+them back in place. For American exercise it takes the larger of holding and exercising at
+every node.
+
+## Error handling
+
+The library never throws. Functions with a natural failure mode report it in their return
+value. `implied_vol` returns an `IvStatus` (`InvalidInput`, `BelowIntrinsic`,
+`AboveUpperBound` or `NoConvergence`), and `binomial_price` returns NaN for inputs that would
+make the tree invalid or open to arbitrage. The closed form functions document their
+preconditions and handle the degenerate limits (T = 0 and sigma = 0) explicitly.
+
+## Build
+
+CMake presets cover Debug (AddressSanitizer and UndefinedBehaviorSanitizer) and Release
+(`-O3` with native CPU tuning), with `-Wall -Wextra -Wpedantic -Wconversion -Wshadow`. CI adds
+`-Werror` and runs both configurations on macOS with Apple clang and on Ubuntu with GCC, plus
+a clang format check. The `Makefile` wraps the presets.
