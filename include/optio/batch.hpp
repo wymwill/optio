@@ -6,7 +6,8 @@
 // call or put, no branch on the degenerate T == 0 or sigma == 0 case. That is the shape a
 // compiler can turn into SIMD instructions.
 //
-// Results equal bs_price element by element (see tests/batch_test.cpp for the tolerance).
+// Results equal bs_price element by element within 1e-14 times spot, because it uses the
+// vectorizable exp, log and N from fast_math.hpp (tests/batch_test.cpp measures it).
 
 #include <cstddef>
 #include <span>

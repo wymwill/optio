@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "optio/normal.hpp"
+#include "optio/fast_math.hpp"
 
 namespace optio {
 
@@ -20,8 +20,8 @@ void bs_price_batch(const ContractBatch& in, std::span<double> out) noexcept {
 
   for (std::size_t i = 0; i < n; ++i) {
     const double t = expiry[i];
-    const double s = spot[i] * std::exp(-dividend[i] * t);  // S e^{-qT}
-    const double k = strike[i] * std::exp(-rate[i] * t);    // K e^{-rT}
+    const double s = spot[i] * fast::exp(-dividend[i] * t);  // S e^{-qT}
+    const double k = strike[i] * fast::exp(-rate[i] * t);    // K e^{-rT}
     // w = +1 for a call, -1 for a put. Both payoffs are w (S' N(w d1) - K' N(w d2)), which is
     // the scalar formula exactly, because negating a double is exact.
     const double w = type[i] == OptionType::Call ? 1.0 : -1.0;
@@ -29,10 +29,10 @@ void bs_price_batch(const ContractBatch& in, std::span<double> out) noexcept {
     const bool degenerate = !(vol_sqrt_t > 0.0);
     const double denom = degenerate ? 1.0 : vol_sqrt_t;  // keep the unused lane finite
     const double d1 =
-        (std::log(spot[i] / strike[i]) + (rate[i] - dividend[i] + 0.5 * sigma[i] * sigma[i]) * t) /
+        (fast::log(spot[i] / strike[i]) + (rate[i] - dividend[i] + 0.5 * sigma[i] * sigma[i]) * t) /
         denom;
     const double d2 = d1 - vol_sqrt_t;
-    const double diffusion = w * (s * norm_cdf(w * d1) - k * norm_cdf(w * d2));
+    const double diffusion = w * (s * fast::norm_cdf(w * d1) - k * fast::norm_cdf(w * d2));
     const double intrinsic = w * (s - k);
     result[i] = std::max(degenerate ? intrinsic : diffusion, 0.0);
   }

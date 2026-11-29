@@ -10,7 +10,8 @@ state, no allocation outside the binomial tree and no I/O inside the library.
 | Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q) and input validation |
 | Normal distribution | `optio/normal.hpp` | `norm_pdf` and `norm_cdf`, using `erfc` for tail precision |
 | Black Scholes Merton | `optio/black_scholes.hpp` | European price, five Greeks and no arbitrage bounds |
-| Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, branch free |
+| Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
+| Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
 | Binomial tree | `optio/binomial.hpp` | Cox Ross Rubinstein pricer for American and European exercise |
 
@@ -40,7 +41,13 @@ is the same call returning only the price, so the two can never disagree.
 
 **Batch pricing.** `bs_price_batch` takes one span per field and writes one price per
 contract. Calls and puts share one formula through a sign w, and the degenerate cases are
-selected instead of branched on, so every element runs the same instructions.
+selected instead of branched on, so every element runs the same instructions. The library
+`exp`, `log` and `erfc` are opaque calls that stop the compiler from vectorizing, so the batch
+uses the versions in `fast_math.hpp`. `exp` reduces its argument by multiples of ln2 and uses
+a polynomial. `log` reads the exponent bits and sums an atanh series. N(x) is Hart's rational
+approximation with both branches computed and one selected. clang reports the loop as
+vectorized, two doubles per NEON instruction on Apple silicon. The scalar functions keep the
+standard library, so they stay exact in the far tails.
 
 **Implied volatility.** `implied_vol` validates the inputs and rejects prices outside the no
 arbitrage bounds. It then iterates on `bs_price_and_greeks`. The price gives the error, vega

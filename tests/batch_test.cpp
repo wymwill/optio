@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -54,13 +55,17 @@ TEST_SUITE("batch pricing") {
     const Columns cols = grid_columns();
     std::vector<double> out(cols.spot.size(), -1.0);
     bs_price_batch(cols.view(), out);
+    double worst = 0.0;
     for (std::size_t i = 0; i < out.size(); ++i) {
       const double expected = bs_price(cols.contract(i), cols.sigma[i]);
       CAPTURE(i);
-      // Same formula, same operations. Only the compiler's choice to fuse a multiply and add
-      // can differ between the two loops, which moves the last bit or two.
-      CHECK(std::fabs(out[i] - expected) <= 1e-14 * cols.spot[i]);
+      // Same formula, but exp, log and N come from fast_math.hpp, whose absolute errors are
+      // around 1e-16. Scaled by spot that leaves the price within about 1e-14 of the scalar one.
+      const double error = std::fabs(out[i] - expected) / cols.spot[i];
+      worst = std::max(worst, error);
+      CHECK(error <= 1e-14);
     }
+    MESSAGE("worst batch error " << worst << " times spot");
   }
 
   TEST_CASE("an empty batch writes nothing") {
