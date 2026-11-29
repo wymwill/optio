@@ -1,0 +1,34 @@
+#pragma once
+// Black Scholes prices for many contracts at once, laid out as a structure of arrays.
+//
+// One array per field instead of one array of Contract structs, so each field is contiguous
+// in memory and the loop body is the same straight line code for every element: no branch on
+// call or put, no branch on the degenerate T == 0 or sigma == 0 case. That is the shape a
+// compiler can turn into SIMD instructions.
+//
+// Results equal bs_price element by element (see tests/batch_test.cpp for the tolerance).
+
+#include <cstddef>
+#include <span>
+
+#include "optio/types.hpp"
+
+namespace optio {
+
+/// Views over the inputs. Every span must have the same length as the output.
+struct ContractBatch {
+  std::span<const OptionType> type;
+  std::span<const double> spot;
+  std::span<const double> strike;
+  std::span<const double> expiry;
+  std::span<const double> rate;
+  std::span<const double> dividend;
+  std::span<const double> sigma;
+};
+
+/// out[i] = bs_price(contract i, sigma[i]).
+/// Precondition: every span has out.size() elements, every contract is_valid and sigma >= 0.
+/// The output must not overlap the inputs.
+void bs_price_batch(const ContractBatch& in, std::span<double> out) noexcept;
+
+}  // namespace optio

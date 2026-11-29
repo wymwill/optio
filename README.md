@@ -14,7 +14,8 @@ reproduced by one command.
 ## Design in one page
 
 * **Closed form for European options.** d1, d2, N(d1), N(d2) and n(d1) are computed once and
-  shared by the price and all five Greeks
+  shared by the price and all five Greeks. A batch API prices a whole array of contracts in
+  one call
 * **Implied vol that always converges.** Price rises strictly with vol, so the solver keeps a
   bracket around the root and only takes a Newton step that stays inside it. Otherwise it
   bisects. It starts from the Corrado Miller approximation, so most solves need 3 or 4 price
@@ -104,17 +105,21 @@ runs agreed within 3%.
 
 | Operation | ns per call | Calls per second |
 |---|---:|---:|
-| Black Scholes price | 43.6 | 22.9M |
-| Price and 5 Greeks | 43.8 | 22.8M |
-| Implied vol (safeguarded Newton) | 242.2 | 4.1M |
-| American option, CRR with 500 steps | 143,447 | 7.0K |
+| Black Scholes price | 43.0 | 23.3M |
+| Black Scholes price, batch of 100,000 | 37.4 | 26.7M |
+| Price and 5 Greeks | 43.0 | 23.3M |
+| Implied vol (safeguarded Newton) | 240.0 | 4.2M |
+| American option, CRR with 500 steps | 142,500 | 7.0K |
 
 * Price alone and price with Greeks cost the same. They are one function, and the cost is in
   the transcendental calls (`exp`, `log`, `erfc`), not the extra multiplications
+* The batch API takes one array per field and runs the same straight line code for every
+  contract, with no branch on call or put. That alone saves 13%. The compiler still cannot
+  turn it into SIMD code, because `exp`, `log` and `erfc` are library calls
 * Implied vol averages 3.8 price evaluations on this batch, about 63 ns each including the
   bracket logic. The Corrado Miller starting guess brought it down from 384.5 ns and 6.1
   evaluations with the older Brenner Subrahmanyam guess
-* The tree does 125,000 node updates at 500 steps, about 1.15 ns each
+* The tree does 125,000 node updates at 500 steps, about 1.14 ns each
 
 ### Latency per call
 
@@ -138,7 +143,7 @@ The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 ## Layout
 
 ```
-include/optio/   types, normal, black_scholes, implied_vol, binomial
+include/optio/   types, normal, black_scholes, batch, implied_vol, binomial
 src/             implementations
 apps/            optio command line pricer
 bench/           optio_bench throughput benchmark

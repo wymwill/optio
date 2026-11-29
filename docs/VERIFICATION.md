@@ -30,6 +30,15 @@ The finite difference bump for spot scales with sigma times the square root of T
 a typical move. A fixed bump is too coarse for short dated, low vol options, whose gamma is
 concentrated in a narrow range of spot.
 
+## Batch pricing
+
+`tests/batch_test.cpp`
+
+| Check | Result |
+|---|---|
+| `bs_price_batch` against `bs_price` on the 960 grid contracts plus 12 expired and zero vol cases | equal within `1e-14` times spot |
+| Empty batch | writes nothing |
+
 ## Implied volatility
 
 `tests/implied_vol_test.cpp`

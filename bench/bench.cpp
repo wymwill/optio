@@ -21,6 +21,7 @@
 #include <cstring>
 #include <vector>
 
+#include "optio/batch.hpp"
 #include "optio/binomial.hpp"
 #include "optio/black_scholes.hpp"
 #include "optio/implied_vol.hpp"
@@ -83,6 +84,44 @@ double median_ns_per_call(const std::vector<Input>& inputs, int reps, double& ch
 }
 
 using Clock = std::chrono::steady_clock;
+
+// The same inputs as a structure of arrays, for the batch API.
+struct Columns {
+  std::vector<optio::OptionType> type;
+  std::vector<double> spot, strike, expiry, rate, dividend, sigma, out;
+
+  explicit Columns(const std::vector<Input>& inputs) {
+    for (const Input& in : inputs) {
+      type.push_back(in.contract.type);
+      spot.push_back(in.contract.spot);
+      strike.push_back(in.contract.strike);
+      expiry.push_back(in.contract.expiry);
+      rate.push_back(in.contract.rate);
+      dividend.push_back(in.contract.dividend);
+      sigma.push_back(in.sigma);
+    }
+    out.resize(inputs.size());
+  }
+  [[nodiscard]] optio::ContractBatch view() const {
+    return {type, spot, strike, expiry, rate, dividend, sigma};
+  }
+};
+
+// Median ns per contract of one bs_price_batch call over the whole set.
+double batch_ns_per_contract(Columns& cols, int reps, double& checksum) {
+  optio::bs_price_batch(cols.view(), cols.out);  // warm up
+  std::vector<double> samples;
+  for (int r = 0; r < reps; ++r) {
+    const auto start = Clock::now();
+    optio::bs_price_batch(cols.view(), cols.out);
+    const auto stop = Clock::now();
+    for (const double v : cols.out) checksum += v;
+    samples.push_back(std::chrono::duration<double, std::nano>(stop - start).count() /
+                      static_cast<double>(cols.out.size()));
+  }
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
+}
 
 struct Percentiles {
   double p50, p99, p999, max;
@@ -148,6 +187,8 @@ int main(int argc, char** argv) {
   const double t_price = median_ns_per_call(inputs, reps, checksum, [](const Input& in) {
     return optio::bs_price(in.contract, in.sigma);
   });
+  Columns cols(inputs);
+  const double t_batch = batch_ns_per_contract(cols, reps, checksum);
   const double t_greeks = median_ns_per_call(inputs, reps, checksum, [](const Input& in) {
     const auto pg = optio::bs_price_and_greeks(in.contract, in.sigma);
     return pg.price + pg.greeks.delta + pg.greeks.gamma + pg.greeks.vega + pg.greeks.theta +
@@ -189,6 +230,7 @@ int main(int argc, char** argv) {
     std::printf("| %s | %.1f | %.2fM |\n", name, ns, 1e3 / ns);
   };
   row("Black-Scholes price", t_price);
+  row("Black-Scholes price, batch", t_batch);
   row("price + 5 Greeks", t_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);

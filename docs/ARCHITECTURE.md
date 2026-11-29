@@ -10,6 +10,7 @@ state, no allocation outside the binomial tree and no I/O inside the library.
 | Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q) and input validation |
 | Normal distribution | `optio/normal.hpp` | `norm_pdf` and `norm_cdf`, using `erfc` for tail precision |
 | Black Scholes Merton | `optio/black_scholes.hpp` | European price, five Greeks and no arbitrage bounds |
+| Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, branch free |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
 | Binomial tree | `optio/binomial.hpp` | Cox Ross Rubinstein pricer for American and European exercise |
 
@@ -36,6 +37,10 @@ comparing the two is a real test and not a tautology.
 **Price and Greeks.** `bs_price_and_greeks` discounts spot and strike once, computes d1 and
 d2, evaluates N(d1), N(d2) and n(d1) once and derives all six outputs from them. `bs_price`
 is the same call returning only the price, so the two can never disagree.
+
+**Batch pricing.** `bs_price_batch` takes one span per field and writes one price per
+contract. Calls and puts share one formula through a sign w, and the degenerate cases are
+selected instead of branched on, so every element runs the same instructions.
 
 **Implied volatility.** `implied_vol` validates the inputs and rejects prices outside the no
 arbitrage bounds. It then iterates on `bs_price_and_greeks`. The price gives the error, vega
