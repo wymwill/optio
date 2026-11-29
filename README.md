@@ -3,8 +3,6 @@
 [![CI](https://github.com/wymwill/optio/actions/workflows/ci.yml/badge.svg)](https://github.com/wymwill/optio/actions/workflows/ci.yml)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 
-*optio* is Latin for choice or free will, and the root of the word "option".
-
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 43 ns, prices arrays of contracts with SIMD in about 24 ns each, solves for implied volatility with a solver that cannot diverge, and
 prices American early exercise with a binomial tree. Every formula is checked against textbook
