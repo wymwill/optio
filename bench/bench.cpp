@@ -1,6 +1,6 @@
 // Throughput benchmark: how long one pricing call takes, on a fixed random set of contracts.
 //
-//   optio_bench          full run (writes a markdown table to stdout)
+//   optio_bench          full run (writes markdown tables to stdout)
 //   optio_bench --quick  short smoke run for CI
 //
 // Method: generate N contracts up front (deterministic seed, so every run prices the same
@@ -8,6 +8,10 @@
 // report the MEDIAN ns per call. Results are summed into a checksum that is printed, so the
 // compiler cannot delete the work. Per-call time is batch time / N, which hides the cost of
 // reading the clock (~20-40 ns) that timing every call individually would add.
+//
+// A second table times every call on its own to get the latency distribution (p50, p99,
+// p99.9, max). Those numbers include one clock read and are limited by the clock's
+// resolution, both of which are measured and printed. Nothing is subtracted.
 
 #include <algorithm>
 #include <chrono>
@@ -78,6 +82,57 @@ double median_ns_per_call(const std::vector<Input>& inputs, int reps, double& ch
   return samples[samples.size() / 2];
 }
 
+using Clock = std::chrono::steady_clock;
+
+struct Percentiles {
+  double p50, p99, p999, max;
+};
+
+Percentiles percentiles(std::vector<double>& ns) {
+  std::sort(ns.begin(), ns.end());
+  const auto at = [&ns](double q) {
+    return ns[std::min(ns.size() - 1,
+                       static_cast<std::size_t>(q * static_cast<double>(ns.size())))];
+  };
+  return {at(0.50), at(0.99), at(0.999), ns.back()};
+}
+
+// Times each call individually. One sample per input after a warm up pass.
+template <typename F>
+Percentiles per_call_latency(const std::vector<Input>& inputs, double& checksum, F f) {
+  for (const Input& in : inputs) checksum += f(in);
+  std::vector<double> ns;
+  ns.reserve(inputs.size());
+  for (const Input& in : inputs) {
+    const auto start = Clock::now();
+    const double v = f(in);
+    const auto stop = Clock::now();
+    checksum += v;
+    ns.push_back(std::chrono::duration<double, std::nano>(stop - start).count());
+  }
+  return percentiles(ns);
+}
+
+// Cost of the two clock reads around an empty body, and the smallest nonzero tick seen.
+struct ClockInfo {
+  double overhead_ns;
+  double resolution_ns;
+};
+
+ClockInfo measure_clock(std::size_t n) {
+  std::vector<double> ns;
+  ns.reserve(n);
+  double resolution = 1e9;
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto start = Clock::now();
+    const auto stop = Clock::now();
+    const double d = std::chrono::duration<double, std::nano>(stop - start).count();
+    ns.push_back(d);
+    if (d > 0.0) resolution = std::min(resolution, d);
+  }
+  return {percentiles(ns).p50, resolution};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -108,6 +163,18 @@ int main(int argc, char** argv) {
     return optio::binomial_price(in.contract, in.sigma, 500, optio::Exercise::American);
   });
 
+  const Percentiles l_price = per_call_latency(
+      inputs, checksum, [](const Input& in) { return optio::bs_price(in.contract, in.sigma); });
+  const Percentiles l_greeks = per_call_latency(inputs, checksum, [](const Input& in) {
+    const auto pg = optio::bs_price_and_greeks(in.contract, in.sigma);
+    return pg.price + pg.greeks.delta + pg.greeks.gamma + pg.greeks.vega + pg.greeks.theta +
+           pg.greeks.rho;
+  });
+  const Percentiles l_iv = per_call_latency(inputs, checksum, [](const Input& in) {
+    return optio::implied_vol(in.contract, in.price).sigma;
+  });
+  const ClockInfo clock = measure_clock(n);
+
   // Accuracy check on the same inputs: the solver must recover every sigma.
   double worst_iv_error = 0.0;
   for (const Input& in : inputs) {
@@ -125,6 +192,17 @@ int main(int argc, char** argv) {
   row("price + 5 Greeks", t_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
+  std::printf("\n| latency per call (ns) | p50 | p99 | p99.9 | max |\n|---|---:|---:|---:|---:|\n");
+  const auto lrow = [](const char* name, const Percentiles& p) {
+    std::printf("| %s | %.0f | %.0f | %.0f | %.0f |\n", name, p.p50, p.p99, p.p999, p.max);
+  };
+  lrow("Black-Scholes price", l_price);
+  lrow("price + 5 Greeks", l_greeks);
+  lrow("implied vol", l_iv);
+  std::printf(
+      "\nlatency samples include one clock read pair, median overhead %.1f ns, clock resolution "
+      "%.1f ns. nothing is subtracted.\n",
+      clock.overhead_ns, clock.resolution_ns);
   std::printf(
       "\n%zu contracts, median of %d runs. implied vol: %.2f price evaluations on "
       "average, %d at worst, worst sigma error %.2e. checksum %.6e\n",

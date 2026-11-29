@@ -116,6 +116,23 @@ runs agreed within 3%.
   evaluations with the older Brenner Subrahmanyam guess
 * The tree does 125,000 node updates at 500 steps, about 1.15 ns each
 
+### Latency per call
+
+The same 100,000 contracts timed one call at a time, which gives the distribution instead of
+the mean. These samples include the clock read, and the clock on Apple silicon ticks every
+41.7 ns, so the price rows show whole ticks. Implied vol is long enough to measure well.
+
+| Operation | p50 ns | p99 ns | p99.9 ns |
+|---|---:|---:|---:|
+| Black Scholes price | 42 | 84 | 84 |
+| Price and 5 Greeks | 42 | 84 | 84 |
+| Implied vol | 209 | 625 | 1,000 |
+
+* The tail of implied vol comes from contracts far from the money, where Newton steps leave
+  the bracket and the solver bisects
+* The single worst call in each run lands between about 0.2 and 16 microseconds. That is the
+  operating system interrupting the thread, not the code, and it moves from run to run
+
 The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Layout
