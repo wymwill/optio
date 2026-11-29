@@ -7,7 +7,9 @@
 //   * Each step tries Newton (sigma -= (price - target) / vega). If that step leaves the
 //     bracket, or vega is too small to trust (deep in/out of the money), it bisects instead.
 //   * Every evaluation shrinks the bracket, so the solver can never diverge: worst case it is
-//     bisection, best case Newton's quadratic convergence (usually 3-6 iterations).
+//     bisection, best case Newton's quadratic convergence.
+//   * The starting guess is the Corrado Miller (1996) approximation, so most solves need 3 or 4
+//     price evaluations. `iterations` counts every one of them.
 
 #include "optio/types.hpp"
 

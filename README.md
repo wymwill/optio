@@ -17,7 +17,8 @@ reproduced by one command.
   shared by the price and all five Greeks
 * **Implied vol that always converges.** Price rises strictly with vol, so the solver keeps a
   bracket around the root and only takes a Newton step that stays inside it. Otherwise it
-  bisects. Prices outside the no arbitrage bounds return a reason instead of a number
+  bisects. It starts from the Corrado Miller approximation, so most solves need 3 or 4 price
+  evaluations. Prices outside the no arbitrage bounds return a reason instead of a number
 * **Binomial tree for American options.** Cox Ross Rubinstein, rolled back in one array, with
   early exercise checked at every node. It is independent of the closed form, so comparing
   the two is a real test
@@ -48,7 +49,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Reference prices | Match published values | Hull Examples 15.6 and 21.1, plus a 12 digit reference (S = K = 100, T = 1, r = 5%, vol = 20%) |
 | Put call parity | Holds to `1e-10` | 480 call and put pairs, in and out of the money, 1 week to 3 years, negative rates, dividends |
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
-| Implied vol | Always converges | Round trip on 816 grid cases, 5.1 price evaluations on average, 23 at worst |
+| Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
 | American exercise | American at least European, at least intrinsic | Binomial tree on the grid, and an American call without dividends equals the European one |
 | Safety | No memory errors or undefined behavior | Full suite under AddressSanitizer and UndefinedBehaviorSanitizer in CI |
 
@@ -91,7 +92,7 @@ Solve for implied vol from a market price.
 ./build/release/optio --type call --spot 100 --strike 105 --expiry 0.25 --rate 0.04 --market 3.10
 ```
 ```
-implied vol  0.237206  (23.7206%, 4 iterations)
+implied vol  0.237206  (23.7206%, 3 iterations)
 ```
 
 ## Performance
@@ -103,14 +104,16 @@ runs agreed within 3%.
 
 | Operation | ns per call | Calls per second |
 |---|---:|---:|
-| Black Scholes price | 42.7 | 23.4M |
-| Price and 5 Greeks | 42.9 | 23.3M |
-| Implied vol (safeguarded Newton) | 376.6 | 2.7M |
-| American option, CRR with 500 steps | 144,016 | 6.9K |
+| Black Scholes price | 43.6 | 22.9M |
+| Price and 5 Greeks | 43.8 | 22.8M |
+| Implied vol (safeguarded Newton) | 242.2 | 4.1M |
+| American option, CRR with 500 steps | 143,447 | 7.0K |
 
 * Price alone and price with Greeks cost the same. They are one function, and the cost is in
   the transcendental calls (`exp`, `log`, `erfc`), not the extra multiplications
-* Implied vol averages 5.1 price evaluations, about 74 ns each including the bracket logic
+* Implied vol averages 3.8 price evaluations on this batch, about 63 ns each including the
+  bracket logic. The Corrado Miller starting guess brought it down from 384.5 ns and 6.1
+  evaluations with the older Brenner Subrahmanyam guess
 * The tree does 125,000 node updates at 500 steps, about 1.15 ns each
 
 The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

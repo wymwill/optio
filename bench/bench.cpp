@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
   const std::vector<Input> tree_inputs(inputs.begin(), inputs.begin() + (quick ? 50 : 1'000));
   double checksum = 0.0;
   int iv_iterations = 0;
+  int iv_worst = 0;
 
   const double t_price = median_ns_per_call(inputs, reps, checksum, [](const Input& in) {
     return optio::bs_price(in.contract, in.sigma);
@@ -100,6 +101,7 @@ int main(int argc, char** argv) {
   const double t_iv = median_ns_per_call(inputs, reps, checksum, [&](const Input& in) {
     const auto iv = optio::implied_vol(in.contract, in.price);
     iv_iterations += iv.iterations;
+    iv_worst = std::max(iv_worst, iv.iterations);
     return iv.sigma;
   });
   const double t_tree = median_ns_per_call(tree_inputs, reps, checksum, [](const Input& in) {
@@ -125,7 +127,7 @@ int main(int argc, char** argv) {
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
   std::printf(
       "\n%zu contracts, median of %d runs. implied vol: %.2f price evaluations on "
-      "average, worst sigma error %.2e. checksum %.6e\n",
-      n, reps, avg_iterations, worst_iv_error, checksum);
+      "average, %d at worst, worst sigma error %.2e. checksum %.6e\n",
+      n, reps, avg_iterations, iv_worst, worst_iv_error, checksum);
   return worst_iv_error < 1e-6 ? 0 : 1;
 }

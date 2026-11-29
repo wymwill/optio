@@ -40,7 +40,10 @@ is the same call returning only the price, so the two can never disagree.
 **Implied volatility.** `implied_vol` validates the inputs and rejects prices outside the no
 arbitrage bounds. It then iterates on `bs_price_and_greeks`. The price gives the error, vega
 gives the Newton step, and the sign of the error shrinks a bracket that always contains the
-root. A Newton step that would leave the bracket becomes a bisection step.
+root. A Newton step that would leave the bracket becomes a bisection step. The first guess
+comes from the Corrado Miller approximation on forward adjusted inputs. The upper end of the
+bracket is never priced up front. If the true vol is above `sigma_max`, the iteration converges
+onto the cap and the solver reports `AboveUpperBound`.
 
 **American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
 them back in place. For American exercise it takes the larger of holding and exercising at

@@ -15,6 +15,7 @@ TEST_SUITE("implied volatility") {
   TEST_CASE("round trip: price at sigma, solve, get sigma back, on the whole grid") {
     int solved = 0;
     int max_iterations = 0;
+    int total_iterations = 0;
     for (const auto& [c, sigma] : test::grid()) {
       const PriceAndGreeks pg = bs_price_and_greeks(c, sigma);
       const PriceBounds b = bs_bounds(c);
@@ -31,11 +32,13 @@ TEST_SUITE("implied volatility") {
       CHECK(iv.sigma == doctest::Approx(sigma).epsilon(sigma_tol));
       CHECK(bs_price(c, iv.sigma) == doctest::Approx(pg.price).epsilon(1e-9));
       max_iterations = std::max(max_iterations, iv.iterations);
+      total_iterations += iv.iterations;
       ++solved;
     }
     CHECK(solved > 700);
-    MESSAGE("solved " << solved << " cases, worst case " << max_iterations << " iterations");
-    CHECK(max_iterations <= 40);
+    MESSAGE("solved " << solved << " cases, " << static_cast<double>(total_iterations) / solved
+                      << " evaluations on average, " << max_iterations << " at worst");
+    CHECK(max_iterations <= 25);
   }
 
   TEST_CASE("an at-the-money option converges in a few Newton steps") {
@@ -74,6 +77,24 @@ TEST_SUITE("implied volatility") {
     const IvResult iv = implied_vol(c, bs_price(c, 4.0));
     REQUIRE(iv.status == IvStatus::Ok);
     CHECK(iv.sigma == doctest::Approx(4.0).epsilon(1e-8));
+  }
+
+  TEST_CASE("a vol above sigma_max is reported, not clamped") {
+    const Contract c{OptionType::Put, 100, 100, 0.1, 0.0, 0.0};
+    const double price = bs_price(c, 15.0);
+    REQUIRE(price < bs_bounds(c).upper);
+    const IvResult iv = implied_vol(c, price);
+    CHECK(iv.status == IvStatus::AboveUpperBound);
+    CHECK(iv.sigma == 0.0);
+    CHECK(iv.iterations > 0);
+
+    IvOptions tight;
+    tight.sigma_max = 1.0;
+    const Contract call{OptionType::Call, 100, 110, 0.5, 0.02, 0.0};
+    CHECK(implied_vol(call, bs_price(call, 2.0), tight).status == IvStatus::AboveUpperBound);
+    const IvResult inside = implied_vol(call, bs_price(call, 0.9), tight);
+    REQUIRE(inside.status == IvStatus::Ok);
+    CHECK(inside.sigma == doctest::Approx(0.9).epsilon(1e-9));
   }
 
   TEST_CASE("every status has a description") {

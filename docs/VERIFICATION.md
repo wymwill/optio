@@ -37,11 +37,12 @@ concentrated in a narrow range of spot.
 | Check | Result |
 |---|---|
 | Round trip on the grid (price at sigma, solve, compare) | 816 cases solved, sigma error below `max(1e-8, 1e-9 / vega)` |
-| Worst case price evaluations on the grid | 23, when it falls back to bisection |
+| Price evaluations on the grid, counting every one | 5.2 on average, 18 at worst when it falls back to bisection |
 | Convergence at the money | 5 evaluations or fewer |
 | Prices at or beyond the no arbitrage bounds | reported as `BelowIntrinsic` or `AboveUpperBound` |
 | NaN price, expired or invalid contract | reported as `InvalidInput` |
 | 400% vol | recovered to `1e-8` |
+| A vol above `sigma_max` (1500% with the default 1000% cap) | reported as `AboveUpperBound`, never clamped to the cap |
 
 Grid points whose price equals a bound to within `1e-9` times spot are skipped, because in
 double precision such a price carries no information about vol.
