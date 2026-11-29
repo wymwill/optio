@@ -28,10 +28,11 @@ void bs_price_batch(const ContractBatch& in, std::span<double> out) noexcept {
     const double vol_sqrt_t = sigma[i] * std::sqrt(t);
     const bool degenerate = !(vol_sqrt_t > 0.0);
     const double denom = degenerate ? 1.0 : vol_sqrt_t;  // keep the unused lane finite
-    const double d1 =
-        (fast::log(spot[i] / strike[i]) + (rate[i] - dividend[i] + 0.5 * sigma[i] * sigma[i]) * t) /
-        denom;
-    const double d2 = d1 - vol_sqrt_t;
+    // Same d1 and d2 as bs_price_and_greeks, which avoids sigma^2 (see black_scholes.cpp).
+    const double m = (fast::log(spot[i] / strike[i]) + (rate[i] - dividend[i]) * t) / denom;
+    const double half = 0.5 * vol_sqrt_t;
+    const double d1 = m + half;
+    const double d2 = m - half;
     const double diffusion = w * (s * fast::norm_cdf(w * d1) - k * fast::norm_cdf(w * d2));
     const double intrinsic = w * (s - k);
     result[i] = std::max(degenerate ? intrinsic : diffusion, 0.0);

@@ -26,12 +26,15 @@ struct PriceAndGreeks {
   Greeks greeks;
 };
 
-/// European price. Precondition: is_valid(c) and sigma >= 0.
+/// European price. Precondition: is_valid(c), and sigma is finite and >= 0. Within it the
+/// result is finite and lies within bs_bounds(c), for any sigma up to the largest double.
 [[nodiscard]] double bs_price(const Contract& c, double sigma) noexcept;
 
 /// European price plus all five Greeks from one evaluation of d1/d2.
 /// For T == 0 or sigma == 0 the Greeks are those of the deterministic payoff (delta is
 /// e^{-qT} or 0, the rest 0), because the closed forms divide by sigma sqrt(T).
+/// Same precondition as bs_price. No output is NaN. Gamma and theta can be infinite when
+/// sigma sqrt(T) is so small that the true value is beyond the largest double.
 [[nodiscard]] PriceAndGreeks bs_price_and_greeks(const Contract& c, double sigma) noexcept;
 
 /// No-arbitrage bounds for a European price, independent of volatility:

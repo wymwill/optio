@@ -17,7 +17,7 @@ namespace optio {
 
 enum class IvStatus {
   Ok,
-  InvalidInput,     ///< contract fails is_valid(), expiry == 0, or price not finite
+  InvalidInput,     ///< contract fails is_valid(), expiry == 0, price not finite, or bad options
   BelowIntrinsic,   ///< price <= lower no-arbitrage bound: no sigma >= 0 produces it
   AboveUpperBound,  ///< price >= upper no-arbitrage bound: would need infinite sigma
   NoConvergence,    ///< hit max_iterations (should not happen with default settings)
@@ -29,6 +29,8 @@ struct IvResult {
   int iterations = 0;  ///< price evaluations used
 };
 
+/// Valid options: sigma_max finite and > 0, both tolerances >= 0, max_iterations >= 1.
+/// Anything else makes implied_vol return InvalidInput.
 struct IvOptions {
   double price_tolerance = 1e-10;  ///< stop when |model price - target| <= this
   double sigma_tolerance = 1e-12;  ///< or when the bracket is narrower than this
@@ -36,6 +38,7 @@ struct IvOptions {
   int max_iterations = 100;
 };
 
+/// Never crashes and never returns NaN, for any input. sigma is 0 unless status is Ok.
 [[nodiscard]] IvResult implied_vol(const Contract& c, double market_price,
                                    const IvOptions& options = {}) noexcept;
 

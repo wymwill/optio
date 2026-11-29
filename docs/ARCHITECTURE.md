@@ -7,7 +7,7 @@ state, no allocation outside the binomial tree and no I/O inside the library.
 
 | Component | Header | Role |
 |---|---|---|
-| Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q) and input validation |
+| Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q), the input domain and its validation |
 | Normal distribution | `optio/normal.hpp` | `norm_pdf` and `norm_cdf`, using `erfc` for tail precision |
 | Black Scholes Merton | `optio/black_scholes.hpp` | European price, five Greeks and no arbitrage bounds |
 | Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
@@ -59,15 +59,26 @@ onto the cap and the solver reports `AboveUpperBound`.
 
 **American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
 them back in place. For American exercise it takes the larger of holding and exercising at
-every node.
+every node. Node spots are computed in log space as `exp(ln S + (2j - n) ln u)`, so no power
+of u can overflow while a power of d underflows.
 
 ## Error handling
 
 The library never throws. Functions with a natural failure mode report it in their return
 value. `implied_vol` returns an `IvStatus` (`InvalidInput`, `BelowIntrinsic`,
 `AboveUpperBound` or `NoConvergence`), and `binomial_price` returns NaN for inputs that would
-make the tree invalid or open to arbitrage. The closed form functions document their
-preconditions and handle the degenerate limits (T = 0 and sigma = 0) explicitly.
+make the tree invalid, open to arbitrage or too wide for a double. The closed form functions
+document their preconditions and handle the degenerate limits (T = 0 and sigma = 0)
+explicitly.
+
+Every function shares one input domain, defined next to `Contract` in `optio/types.hpp` and
+enforced by `is_valid`. Spot and strike lie between `1e-50` and `1e50`, rate and dividend
+within 5 either way and expiry between 0 and 100 years. Those limits keep `S e^{-qT}`,
+`K e^{-rT}` and `ln(S/K)` finite, so inside the domain no result is NaN for any finite sigma.
+The formulas are arranged so huge or tiny values cannot meet as infinity minus infinity or
+zero over zero. d1 is written without sigma squared, and gamma divides by S before dividing
+by sigma sqrt(T). `implied_vol` and `binomial_price` check the domain themselves. The closed
+form pricers leave it to the caller, which keeps the check out of the hot path.
 
 ## Build
 

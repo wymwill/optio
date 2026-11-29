@@ -8,9 +8,10 @@
 namespace optio {
 
 bool is_valid(const Contract& c) noexcept {
-  return std::isfinite(c.spot) && std::isfinite(c.strike) && std::isfinite(c.expiry) &&
-         std::isfinite(c.rate) && std::isfinite(c.dividend) && c.spot > 0.0 && c.strike > 0.0 &&
-         c.expiry >= 0.0;
+  // Written so that NaN fails: every comparison with NaN is false.
+  return c.spot >= kMinPrice && c.spot <= kMaxPrice && c.strike >= kMinPrice &&
+         c.strike <= kMaxPrice && c.expiry >= 0.0 && c.expiry <= kMaxExpiry &&
+         std::fabs(c.rate) <= kMaxRate && std::fabs(c.dividend) <= kMaxRate;
 }
 
 namespace {
@@ -40,7 +41,8 @@ PriceBounds bs_bounds(const Contract& c) noexcept {
 PriceAndGreeks bs_price_and_greeks(const Contract& c, double sigma) noexcept {
   const Discounted disc = discount(c);
   const bool call = c.type == OptionType::Call;
-  const double vol_sqrt_t = sigma * std::sqrt(c.expiry);
+  const double sqrt_t = std::sqrt(c.expiry);
+  const double vol_sqrt_t = sigma * sqrt_t;
 
   if (vol_sqrt_t <= 0.0) {
     // Deterministic limit: the forward ends exactly where it is expected to.
@@ -51,17 +53,20 @@ PriceAndGreeks bs_price_and_greeks(const Contract& c, double sigma) noexcept {
     return out;
   }
 
-  const double d1 =
-      (std::log(c.spot / c.strike) + (c.rate - c.dividend + 0.5 * sigma * sigma) * c.expiry) /
-      vol_sqrt_t;
-  const double d2 = d1 - vol_sqrt_t;
+  // d1 = m + v / 2 and d2 = m - v / 2 with m = (ln(S/K) + (r - q) T) / v and v = sigma sqrt(T).
+  // The same value as the textbook form, but sigma^2 never appears, so a huge sigma cannot
+  // overflow, and an infinite v gives d1 = +inf, d2 = -inf instead of inf - inf = NaN.
+  const double m = (std::log(c.spot / c.strike) + (c.rate - c.dividend) * c.expiry) / vol_sqrt_t;
+  const double half = 0.5 * vol_sqrt_t;
+  const double d1 = m + half;
+  const double d2 = m - half;
   const double pdf_d1 = norm_pdf(d1);
-  const double sqrt_t = std::sqrt(c.expiry);
 
   PriceAndGreeks out;
   Greeks& g = out.greeks;
   // Gamma and vega are the same for calls and puts (put-call parity is linear in S, sigma-free).
-  g.gamma = disc.df_q * pdf_d1 / (c.spot * vol_sqrt_t);
+  // Divide by S first: S * v can underflow to 0 for a tiny v, and 0 / 0 is NaN.
+  g.gamma = disc.df_q * pdf_d1 / c.spot / vol_sqrt_t;
   g.vega = disc.spot * pdf_d1 * sqrt_t;
   const double time_decay = -disc.spot * pdf_d1 * sigma / (2.0 * sqrt_t);
 

@@ -38,6 +38,28 @@ sample per contract, and reports p50, p99, p99.9 and max. Read them with three t
 Batch timing answers how much work per second the code can do. Per call percentiles answer
 how long one request can wait, which is what a trading system cares about.
 
+## Before and after the robustness change
+
+The robustness work (input domain in `is_valid`, d1 without sigma squared, gamma reordered,
+the tree in log space) was timed against the commit before it. The laptop was on battery and
+throttling, so the same binary moved by up to 2.7 times between runs and medians of separate
+runs were not comparable. Instead both binaries ran back to back seven times, alternating
+which went first, and each pair gives a ratio of new time to old time.
+
+| Operation | Old, median ns | New, median ns | Median ratio new / old | Ratio range |
+|---|---:|---:|---:|---:|
+| Black Scholes price | 47.9 | 51.1 | 0.95 | 0.70 to 1.10 |
+| Black Scholes price, batch | 25.8 | 28.2 | 0.98 | 0.70 to 1.19 |
+| Price and 5 Greeks | 47.7 | 51.8 | 0.96 | 0.70 to 1.18 |
+| Implied vol | 266.7 | 265.8 | 0.90 | 0.65 to 1.16 |
+| American option, CRR with 500 steps | 176,987 | 142,714 | 0.91 | 0.75 to 1.06 |
+
+Every ratio range spans 1, so there is no measurable change. The tree now takes one `exp` per
+node in place of two `pow` calls, which may make it slightly faster, but these runs cannot
+show that. Implied vol needs the same 3.83 evaluations on average and 16 at worst, and the
+checksum is identical, so the results did not change. The README table was measured plugged
+in and was not replaced by these throttled runs.
+
 ## Caveats
 
 * Laptop numbers move by about 10 to 20 percent between runs because of frequency scaling and

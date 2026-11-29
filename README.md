@@ -24,6 +24,10 @@ reproduced by one command.
   early exercise checked at every node. It is independent of the closed form, so comparing
   the two is a real test
 * **No exceptions and no global state.** Failures are return values and every function is pure
+* **A stated input domain.** Spot and strike from `1e-50` to `1e50`, rates and dividends up to
+  500% a year either way, expiries up to 100 years. Inside it no function returns NaN, and a
+  seeded randomized test throws zero, denormal, huge, infinite and NaN inputs at every public
+  function to prove it
 
 ```
                market price                           vol
@@ -53,6 +57,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
 | American exercise | American at least European, at least intrinsic | Binomial tree on the grid, and an American call without dividends equals the European one |
+| Robustness | No NaN, crash or undefined behavior on hostile inputs | 60,000 seeded random rounds of ordinary, zero, denormal, huge, infinite and NaN inputs to every public function, 7,921 of them inside the domain |
 | Safety | No memory errors or undefined behavior | Full suite under AddressSanitizer and UndefinedBehaviorSanitizer in CI |
 
 Every test and its tolerance is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
@@ -123,6 +128,10 @@ was 12% faster).
   bracket logic. The Corrado Miller starting guess brought it down from 384.5 ns and 6.1
   evaluations with the older Brenner Subrahmanyam guess
 * The tree does 125,000 node updates at 500 steps, about 1.14 ns each
+* The input domain checks and the overflow safe formulas cost nothing measurable. In seven
+  paired runs of the old and new code the median time ratio was between 0.90 and 0.98 for
+  every row, inside the run to run noise. The comparison is in
+  [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 
 ### Latency per call
 

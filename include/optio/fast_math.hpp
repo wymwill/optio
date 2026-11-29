@@ -15,25 +15,28 @@ namespace detail {
 
 // Adding then subtracting 1.5 * 2^52 rounds a double to the nearest integer without a call,
 // for |x| < 2^51. Written out because std::nearbyint is not vectorized everywhere.
-inline double round_to_int(double x) noexcept {
-  constexpr double shifter = 0x1.8p52;
-  return (x + shifter) - shifter;
-}
+inline constexpr double kShifter = 0x1.8p52;
 
 }  // namespace detail
 
 /// e^x with a relative error below 2e-16 for x in [-708, 709]. Inputs outside that range are
 /// clamped to it, so the result never overflows to infinity or underflows to a denormal.
+/// NaN returns NaN.
 ///
 /// Method: write x = k ln2 + r with |r| <= ln2 / 2, so e^x = 2^k e^r. The split of ln2 into a
 /// high and a low part (Cody and Waite) keeps r exact to double precision. e^r is a degree 13
-/// Taylor polynomial, and 2^k is built directly in the exponent bits.
+/// Taylor polynomial, and 2^k is built directly in the exponent bits. There is no conversion
+/// from double to integer, which would be undefined behavior for NaN.
 inline double exp(double x) noexcept {
   x = x < -708.0 ? -708.0 : x;
   x = x > 709.0 ? 709.0 : x;
   constexpr double ln2_hi = 0x1.62e42fefa3800p-1;
   constexpr double ln2_lo = 0x1.ef35793c76730p-45;
-  const double k = detail::round_to_int(x * std::numbers::log2e);
+  // shifted = 1.5 * 2^52 + k exactly, where k = round(x log2(e)). Its low mantissa bits hold
+  // 2^51 + k, so the low 12 bits of its pattern plus 1023 are k + 1023 (2^51 vanishes modulo
+  // 2^12): the biased exponent of 2^k. Shifting left by 52 drops every other bit.
+  const double shifted = x * std::numbers::log2e + detail::kShifter;
+  const double k = shifted - detail::kShifter;
   const double r = (x - k * ln2_hi) - k * ln2_lo;
   double p = 1.0 / 6227020800.0;  // 1 / 13!
   p = p * r + 1.0 / 479001600.0;
@@ -49,8 +52,8 @@ inline double exp(double x) noexcept {
   p = p * r + 0.5;
   p = p * r + 1.0;
   p = p * r + 1.0;
-  const auto biased = static_cast<std::uint64_t>(static_cast<std::int64_t>(k) + 1023);
-  return p * std::bit_cast<double>(biased << 52);
+  const std::uint64_t biased = (std::bit_cast<std::uint64_t>(shifted) + 1023) << 52;
+  return p * std::bit_cast<double>(biased);
 }
 
 /// Natural log with a relative error below 2e-16. Precondition: x is positive, finite and not

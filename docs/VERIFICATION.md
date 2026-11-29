@@ -36,7 +36,7 @@ concentrated in a narrow range of spot.
 
 | Check | Result |
 |---|---|
-| `bs_price_batch` against `bs_price` on the 960 grid contracts plus 12 expired and zero vol cases | equal within `1e-14` times spot, worst measured `3.2e-16` |
+| `bs_price_batch` against `bs_price` on the 960 grid contracts plus 12 expired and zero vol cases | equal within `1e-14` times spot, worst measured `2.8e-16` |
 | Empty batch | writes nothing |
 
 `tests/fast_math_test.cpp`
@@ -62,7 +62,7 @@ what matters, and it is at the last bit.
 | Price evaluations on the grid, counting every one | 5.2 on average, 18 at worst when it falls back to bisection |
 | Convergence at the money | 5 evaluations or fewer |
 | Prices at or beyond the no arbitrage bounds | reported as `BelowIntrinsic` or `AboveUpperBound` |
-| NaN price, expired or invalid contract | reported as `InvalidInput` |
+| NaN price, expired or invalid contract, or unusable options such as a NaN `sigma_max` | reported as `InvalidInput` |
 | 400% vol | recovered to `1e-8` |
 | A vol above `sigma_max` (1500% with the default 1000% cap) | reported as `AboveUpperBound`, never clamped to the cap |
 
@@ -81,7 +81,47 @@ double precision such a price carries no information about vol.
 | American call without dividends equals the European call | `1e-12` |
 | American at least European, and at least intrinsic, on the grid | holds everywhere |
 | Deep in the money American put carries an early exercise premium | above 1.0 |
-| Invalid trees or trees open to arbitrage | return NaN |
+| Invalid trees, trees open to arbitrage, more than 100,000 steps, or nodes beyond the double range | return NaN |
+
+## Robustness
+
+`tests/robustness_test.cpp`
+
+A seeded randomized test. `std::mt19937_64` is used for raw bits only, because its output is
+fixed by the standard while the standard distributions differ between libraries, so every
+platform runs the same inputs. Each contract field is an ordinary value half the time.
+Otherwise it is a special value (zero, negative zero, denormals, the smallest normal double,
+the domain limits and the next double past each, `1e300`, the largest double, infinities and
+NaN), a random magnitude anywhere in the double range, or a raw random bit pattern.
+
+| Check | Result |
+|---|---|
+| `is_valid` against its documented rule | equal on all 60,000 contracts |
+| `bs_bounds`, `bs_price` and `bs_price_and_greeks` inside the domain, any finite sigma | no NaN, price within the bounds to `1e-12` times the payoff scale, delta within `e^{-qT}`, vega and rho finite |
+| `implied_vol` with any contract, target and options | a valid status, never NaN, `InvalidInput` for anything outside the domain, never `NoConvergence` with the default options |
+| `binomial_price` with step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
+| `bs_price_batch` on all rows, valid or not | no crash or sanitizer report, valid rows equal the scalar price to `1e-12` times the payoff scale |
+| `norm_pdf`, `norm_cdf`, `fast::exp`, `fast::log`, `fast::norm_cdf` on 200,000 hostile values | results in range, NaN passes through `fast::exp` as NaN |
+
+Out of 60,000 rounds, 7,921 contracts land inside the domain and 6,241 of those also get a
+valid sigma, so each is compared between the batch and the scalar price. The whole test runs
+in about 1.3 seconds under the sanitizers.
+
+It found five real problems, each now pinned by a fixed test case.
+
+* `fast::exp` converted NaN to an integer, which is undefined behavior and stopped the run
+  under UndefinedBehaviorSanitizer. It now builds 2^k from the bits directly
+* `is_valid` accepted any finite rate, so a rate of `-1.3e115` made `K e^{-rT}` infinite and
+  the price NaN. `is_valid` now enforces the input domain in `optio/types.hpp`
+* d1 used sigma squared, which overflows for sigma above about `1e154` and priced a put below
+  intrinsic. d1 and d2 are now `m + v/2` and `m - v/2` with `v = sigma sqrt(T)`, the same
+  value without the square
+* Gamma divided by `S v`, which underflows to 0 for a tiny v, giving 0 / 0
+* The tree computed node spots as `u^j d^(n-j)`, which is infinity times 0 for a wide tree. It
+  now works in log space and returns NaN for trees whose nodes cannot fit in a double, and it
+  rejects step counts above 100,000 instead of trying to allocate gigabytes
+
+Each fix was checked by reverting it alone and watching the test fail.
 
 ## Benchmark accuracy gate
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "optio/black_scholes.hpp"
@@ -57,7 +58,13 @@ IvResult implied_vol(const Contract& c, double market_price, const IvOptions& o)
     r.sigma = r.status == IvStatus::Ok ? sigma : 0.0;
     return r;
   };
-  if (!is_valid(c) || c.expiry <= 0.0 || !std::isfinite(market_price)) return result;
+  // Comparisons are written so that NaN options fail them.
+  const bool options_ok = o.sigma_max > 0.0 && o.sigma_max <= std::numeric_limits<double>::max() &&
+                          o.price_tolerance >= 0.0 && o.sigma_tolerance >= 0.0 &&
+                          o.max_iterations >= 1;
+  if (!is_valid(c) || c.expiry <= 0.0 || !std::isfinite(market_price) || !options_ok) {
+    return result;
+  }
 
   const PriceBounds bounds = bs_bounds(c);
   if (market_price <= bounds.lower) {

@@ -7,6 +7,7 @@
 // --vol prints the Black-Scholes price and Greeks. --market solves for implied volatility and
 // then prints the Greeks at that vol. --american N adds a CRR binomial price with N steps.
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,8 +62,12 @@ int main(int argc, char** argv) {
       continue;
     }
     if (arg == "--american") {
-      american_steps = std::atoi(value);
-      if (american_steps < 1) return usage();
+      char* end = nullptr;
+      const long steps = std::strtol(value, &end, 10);
+      if (end == value || *end != '\0' || steps < 1 || steps > optio::kMaxBinomialSteps) {
+        return usage();
+      }
+      american_steps = static_cast<int>(steps);
       continue;
     }
     if (!parse_double(value, x)) return usage();
@@ -102,7 +107,7 @@ int main(int argc, char** argv) {
                 iv.iterations);
     vol = iv.sigma;
   }
-  if (*vol < 0.0) return usage();
+  if (!(std::isfinite(*vol) && *vol >= 0.0)) return usage();
 
   const optio::PriceAndGreeks pg = optio::bs_price_and_greeks(c, *vol);
   std::printf("european     %.6f\n", pg.price);
