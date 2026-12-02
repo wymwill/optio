@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(optio VERSION 1.0.0
+project(optio VERSION 1.1.0
         DESCRIPTION "European and American option pricing, Greeks and implied volatility in C++20"
         LANGUAGES CXX)
 

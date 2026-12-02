@@ -8,3 +8,4 @@ compile_commands.json
 
 # Private study notes
 notes/
+__pycache__/

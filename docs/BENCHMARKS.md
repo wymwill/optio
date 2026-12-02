@@ -60,6 +60,31 @@ show that. Implied vol needs the same 3.83 evaluations on average and 16 at wors
 checksum is identical, so the results did not change. The README table was measured plugged
 in and was not replaced by these throttled runs.
 
+## Before and after the charts and v1.1.0
+
+Version 1.1.0 adds `tools/plot.py` and the README charts and changes no library code. Three
+runs of `./build/release/optio_bench` before and after the change, median of the three, on
+battery power.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 41.8 | 40.9 |
+| Black Scholes price, batch | 22.7 | 22.5 |
+| Price and 5 Greeks | 43.1 | 41.6 |
+| Implied vol | 213.4 | 213.5 |
+| American option, CRR with 500 steps | 129,674 | 128,607 |
+
+Latency per call was 42, 84 and 84 ns (p50, p99, p99.9) for the price both times, 42, 84 and
+125 ns for price and Greeks both times, and 208, 542 and 875 ns before against 208, 542 and
+834 ns after for implied vol. The checksum, 3.83 evaluations on average and 16 at worst are
+identical, so every difference is run to run noise. The README table now shows the after runs.
+
+## Charts
+
+`make plots` redraws the three README charts. The price, delta and gamma charts are
+deterministic, since each point is one call to the `optio` CLI. The latency chart is one
+`optio_bench` run, so its tail bars move between runs like the table does.
+
 ## Caveats
 
 * Laptop numbers move by about 10 to 20 percent between runs because of frequency scaling and
