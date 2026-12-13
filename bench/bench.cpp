@@ -9,6 +9,9 @@
 // compiler cannot delete the work. Per-call time is batch time / N, which hides the cost of
 // reading the clock (~20-40 ns) that timing every call individually would add.
 //
+// A convergence table prices European options with both binomial trees at several step
+// counts and reports the largest error against the closed form and the median ns per price.
+//
 // A second table times every call on its own to get the latency distribution (p50, p99,
 // p99.9, max). Those numbers include one clock read and are limited by the clock's
 // resolution, both of which are measured and printed. Nothing is subtracted.
@@ -19,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <span>
 #include <thread>
 #include <vector>
@@ -167,6 +171,22 @@ double pool_ns_per_contract(optio::BatchPool& pool, Columns& cols, std::size_t n
   return ns / static_cast<double>(n);
 }
 
+// Largest |tree - Black-Scholes| over the inputs, European exercise.
+double tree_max_error(const std::vector<Input>& inputs, int steps, optio::Tree tree) {
+  double worst = 0.0;
+  for (const Input& in : inputs) {
+    const double v =
+        optio::binomial_price(in.contract, in.sigma, steps, optio::Exercise::European, tree);
+    worst = std::max(worst, std::fabs(v - in.price));
+  }
+  return worst;
+}
+
+struct TreeRow {
+  int steps;
+  double crr_error, crr_ns, lr_error, lr_ns;
+};
+
 struct Percentiles {
   double p50, p99, p999, max;
 };
@@ -255,6 +275,31 @@ int main(int argc, char** argv) {
   const double t_tree = median_ns_per_call(tree_inputs, reps, checksum, [](const Input& in) {
     return optio::binomial_price(in.contract, in.sigma, 500, optio::Exercise::American);
   });
+  const double t_lr = median_ns_per_call(tree_inputs, reps, checksum, [](const Input& in) {
+    return optio::binomial_price(in.contract, in.sigma, 501, optio::Exercise::American,
+                                 optio::Tree::LeisenReimer);
+  });
+
+  // Error against steps for both trees, European so the closed form is the exact answer.
+  // Odd step counts, because Leisen-Reimer needs them, and CRR gets the same counts.
+  const std::vector<Input> conv_inputs(inputs.begin(), inputs.begin() + (quick ? 10 : 200));
+  const std::vector<int> conv_steps =
+      quick ? std::vector<int>{11, 51, 201}
+            : std::vector<int>{11, 25, 51, 101, 201, 401, 801, 1601, 3201};
+  const int conv_reps = quick ? 1 : 5;
+  std::vector<TreeRow> conv;
+  for (const int steps : conv_steps) {
+    TreeRow row{steps, 0, 0, 0, 0};
+    for (const optio::Tree tree : {optio::Tree::CoxRossRubinstein, optio::Tree::LeisenReimer}) {
+      const double err = tree_max_error(conv_inputs, steps, tree);
+      const double ns = median_ns_per_call(conv_inputs, conv_reps, checksum, [&](const Input& in) {
+        return optio::binomial_price(in.contract, in.sigma, steps, optio::Exercise::European, tree);
+      });
+      (tree == optio::Tree::LeisenReimer ? row.lr_error : row.crr_error) = err;
+      (tree == optio::Tree::LeisenReimer ? row.lr_ns : row.crr_ns) = ns;
+    }
+    conv.push_back(row);
+  }
 
   const Percentiles l_price = per_call_latency(
       inputs, checksum, [](const Input& in) { return optio::bs_price(in.contract, in.sigma); });
@@ -311,6 +356,41 @@ int main(int argc, char** argv) {
   row("Black 76 price + 5 Greeks", t_b76_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
+  std::printf("| American put/call, Leisen-Reimer 501 steps | %.0f | %.1fK |\n", t_lr, 1e6 / t_lr);
+  std::printf(
+      "\n| European, %zu contracts, steps | CRR max error | CRR ns | Leisen-Reimer max error | "
+      "Leisen-Reimer ns |\n|---|---:|---:|---:|---:|\n",
+      conv_inputs.size());
+  for (const TreeRow& r : conv) {
+    std::printf("| %d | %.2e | %.0f | %.2e | %.0f |\n", r.steps, r.crr_error, r.crr_ns, r.lr_error,
+                r.lr_ns);
+  }
+  // The fewest listed steps that reach each target, so equal accuracy is read off one row.
+  std::printf(
+      "\n| max error target | CRR steps | CRR ns | Leisen-Reimer steps | Leisen-Reimer ns | "
+      "speedup |\n|---|---:|---:|---:|---:|---:|\n");
+  for (const double target : {1e-2, 1e-3, 1e-4}) {
+    const auto first = [&](bool lr) {
+      return std::find_if(conv.begin(), conv.end(), [&](const TreeRow& r) {
+        return (lr ? r.lr_error : r.crr_error) <= target;
+      });
+    };
+    const auto crr = first(false);
+    const auto lr = first(true);
+    std::printf("| %.0e |", target);
+    if (crr == conv.end()) {
+      std::printf(" > %d | | ", conv.back().steps);
+    } else {
+      std::printf(" %d | %.0f | ", crr->steps, crr->crr_ns);
+    }
+    if (lr == conv.end()) {
+      std::printf("> %d | | |\n", conv.back().steps);
+    } else if (crr == conv.end()) {
+      std::printf("%d | %.0f | |\n", lr->steps, lr->lr_ns);
+    } else {
+      std::printf("%d | %.0f | %.0f |\n", lr->steps, lr->lr_ns, crr->crr_ns / lr->lr_ns);
+    }
+  }
   std::printf("\n| latency per call (ns) | p50 | p99 | p99.9 | max |\n|---|---:|---:|---:|---:|\n");
   const auto lrow = [](const char* name, const Percentiles& p) {
     std::printf("| %s | %.0f | %.0f | %.0f | %.0f |\n", name, p.p50, p.p99, p.p999, p.max);

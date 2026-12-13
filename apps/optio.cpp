@@ -3,10 +3,12 @@
 //   optio --type call --spot 100 --strike 105 --expiry 0.5 --rate 0.04 --div 0.01 --vol 0.25
 //   optio --type put  --spot 100 --strike 95  --expiry 0.25 --rate 0.04 --market 2.10
 //   optio ... --vol 0.3 --american 1000
+//   optio ... --vol 0.3 --american 1001 --tree lr
 //   optio --model black76 --type call --forward 80 --strike 85 --expiry 0.5 --rate 0.03 --vol 0.35
 //
 // --vol prints the price and Greeks. --market solves for implied volatility and then prints
-// the Greeks at that vol. --american N adds a CRR binomial price with N steps. The default
+// the Greeks at that vol. --american N adds a binomial price with N steps, from the
+// Cox-Ross-Rubinstein tree by default or the Leisen-Reimer tree with --tree lr. The default
 // model is Black-Scholes on a spot price. --model black76 prices an option on a futures price
 // given by --forward, and its rho holds the forward fixed.
 
@@ -27,10 +29,13 @@ namespace {
 int usage() {
   std::fputs(
       "usage: optio [--model bs] --type call|put --spot S --strike K --expiry T [--rate r]\n"
-      "             [--div q] (--vol sigma | --market price) [--american steps]\n"
+      "             [--div q] (--vol sigma | --market price)\n"
+      "             [--american steps [--tree crr|lr]]\n"
       "       optio --model black76 --type call|put --forward F --strike K --expiry T\n"
-      "             [--rate r] (--vol sigma | --market price) [--american steps]\n"
-      "  T in years, r/q/sigma as decimals (0.05 = 5%)\n",
+      "             [--rate r] (--vol sigma | --market price)\n"
+      "             [--american steps [--tree crr|lr]]\n"
+      "  T in years, r/q/sigma as decimals (0.05 = 5%)\n"
+      "  lr is Leisen-Reimer, which raises an even step count by one\n",
       stderr);
   return 2;
 }
@@ -48,6 +53,8 @@ int main(int argc, char** argv) {
   std::optional<double> vol;
   std::optional<double> market;
   int american_steps = 0;
+  optio::Tree tree = optio::Tree::CoxRossRubinstein;
+  bool have_tree = false;
   bool black76 = false;
   bool have_spot = false;
   bool have_forward = false;
@@ -78,6 +85,17 @@ int main(int argc, char** argv) {
       } else {
         return usage();
       }
+      continue;
+    }
+    if (arg == "--tree") {
+      if (std::strcmp(value, "crr") == 0) {
+        tree = optio::Tree::CoxRossRubinstein;
+      } else if (std::strcmp(value, "lr") == 0) {
+        tree = optio::Tree::LeisenReimer;
+      } else {
+        return usage();
+      }
+      have_tree = true;
       continue;
     }
     if (arg == "--american") {
@@ -118,7 +136,8 @@ int main(int argc, char** argv) {
   // Black 76 takes a forward and no dividend yield, Black-Scholes a spot and no forward.
   const bool have_underlying =
       black76 ? have_forward && !have_spot && !have_div : have_spot && !have_forward;
-  if (!have_underlying || !have_strike || !have_expiry || vol.has_value() == market.has_value()) {
+  if (!have_underlying || !have_strike || !have_expiry || vol.has_value() == market.has_value() ||
+      (have_tree && american_steps == 0)) {
     return usage();
   }
   const optio::FuturesContract futures{c.type, c.spot, c.strike, c.expiry, c.rate};
@@ -147,10 +166,14 @@ int main(int argc, char** argv) {
   std::printf("theta        %.6f  (%.6f per day)\n", pg.greeks.theta, pg.greeks.theta / 365);
   std::printf("rho          %.6f  (%.6f per 1%%)\n", pg.greeks.rho, pg.greeks.rho / 100);
   if (american_steps > 0) {
-    const double am = optio::binomial_price(c, *vol, american_steps, optio::Exercise::American);
-    std::printf("american     %.6f  (CRR with %d steps, early exercise premium %.6f)\n", am,
-                american_steps,
-                am - optio::binomial_price(c, *vol, american_steps, optio::Exercise::European));
+    const bool lr = tree == optio::Tree::LeisenReimer;
+    if (lr && american_steps % 2 == 0) ++american_steps;  // what binomial_price will use
+    const double am =
+        optio::binomial_price(c, *vol, american_steps, optio::Exercise::American, tree);
+    const double eu =
+        optio::binomial_price(c, *vol, american_steps, optio::Exercise::European, tree);
+    std::printf("american     %.6f  (%s with %d steps, early exercise premium %.6f)\n", am,
+                lr ? "Leisen-Reimer" : "CRR", american_steps, am - eu);
   }
   return 0;
 }

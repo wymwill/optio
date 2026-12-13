@@ -16,7 +16,7 @@ allocates and starts its threads once when it is constructed and never again.
 | Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
 | Batch pool | `optio/batch_pool.hpp` | The batch split across a fixed pool of threads |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
-| Binomial tree | `optio/binomial.hpp` | Cox Ross Rubinstein pricer for American and European exercise |
+| Binomial trees | `optio/binomial.hpp` | Cox Ross Rubinstein and Leisen Reimer pricers for American and European exercise |
 
 ```
              apps/optio.cpp (CLI)          bench/optio_bench (throughput)
@@ -86,8 +86,14 @@ onto the cap and the solver reports `AboveUpperBound`.
 
 **American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
 them back in place. For American exercise it takes the larger of holding and exercising at
-every node. Node spots are computed in log space as `exp(ln S + (2j - n) ln u)`, so no power
-of u can overflow while a power of d underflows.
+every node. Node spots are computed in log space as `exp(ln S + j ln u + (n - j) ln d)`, so
+no power of u can overflow while a power of d underflows. The two trees differ only in ln u,
+ln d and the up probability p, computed once before the rollback. Cox Ross Rubinstein takes
+`ln u = sigma sqrt(dt)` and `d = 1 / u`. Leisen Reimer takes p and p' from the Peizer Pratt
+inversion of d2 and d1 over an odd number of steps, which puts the strike on the middle node
+at expiry, so its European error falls like 1 over steps squared. Its p lies in (0, 1) by
+construction, so unlike Cox Ross Rubinstein it never fails for a low vol and a high drift.
+For European exercise clang vectorizes the rollback.
 
 ## Error handling
 

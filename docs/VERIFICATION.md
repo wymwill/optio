@@ -123,6 +123,14 @@ double precision such a price carries no information about vol.
 | American at least European, and at least intrinsic, on the grid | holds everywhere |
 | Deep in the money American put carries an early exercise premium | above 1.0 |
 | Invalid trees, trees open to arbitrage, more than 100,000 steps, or nodes beyond the double range | return NaN |
+| Leisen Reimer converges at second order (51, 103, 207 and 415 steps) | error falls by more than 3.5 each time the steps double, approaches from one side, beats CRR at every count, below `1e-4` at 101 steps |
+| Leisen Reimer against Black Scholes on the whole grid (501 steps), short expiries and low vols included | within `1e-4` absolute |
+| Leisen Reimer with an even step count | equals the next odd count exactly |
+| Leisen Reimer American at least European, and at least intrinsic, on the grid | holds everywhere |
+| Leisen Reimer American call without dividends equals the European call | `1e-12` |
+| American put, S = K = 100, T = 1, r = 5%, vol = 20% | Leisen Reimer at 1001 steps within `1e-4` relative of 6.0904 and closer than CRR at 2000 steps |
+| A low vol and high drift that break CRR (p at least 1) | Leisen Reimer still prices it, within `1e-3` of Black Scholes |
+| Leisen Reimer with \|d2\| far beyond 6 sqrt(steps), a negative vol or a step count out of range | return NaN |
 
 ## Robustness
 
@@ -141,7 +149,7 @@ NaN), a random magnitude anywhere in the double range, or a raw random bit patte
 | `bs_bounds`, `bs_price` and `bs_price_and_greeks` inside the domain, any finite sigma | no NaN, price within the bounds to `1e-12` times the payoff scale, delta within `e^{-qT}`, vega and rho finite |
 | `is_valid`, `b76_bounds`, `b76_price` and `b76_price_and_greeks` on the same fields as a futures contract | `is_valid` follows the documented rule, and inside the domain no NaN, price within the bounds, rho finite and at most 0 |
 | `implied_vol` with any contract, target and options | a valid status, never NaN, `InvalidInput` for anything outside the domain, never `NoConvergence` with the default options |
-| `binomial_price` with step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
+| `binomial_price` with either tree and step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
 | `bs_price_batch` on all rows, valid or not | no crash or sanitizer report, valid rows equal the scalar price to `1e-12` times the payoff scale |
 | `norm_pdf`, `norm_cdf`, `fast::exp`, `fast::log`, `fast::norm_cdf` on 200,000 hostile values | results in range, NaN passes through `fast::exp` as NaN |
 

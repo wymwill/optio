@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <random>
 #include <span>
@@ -238,12 +239,21 @@ void check_implied_vol(Fuzz& fuzz, const Contract& c) {
   if (!hostile_options) CHECK(iv.status != IvStatus::NoConvergence);
 }
 
+// The Peizer-Pratt inversion, restated from optio/binomial.hpp.
+double peizer_pratt(double z, double n) {
+  const double a = z / (n + 1.0 / 3.0 + 0.1 / (n + 1.0));
+  return 0.5 + std::copysign(0.5 * std::sqrt(1.0 - std::exp(-a * a * (n + 1.0 / 6.0))), z);
+}
+
 void check_binomial(Fuzz& fuzz, const Contract& c, double sigma) {
   constexpr std::array kSteps = {INT_MIN, -1, 0, 1, 2, 3, 7, 25, 64, kMaxBinomialSteps + 1,
                                  INT_MAX};
   const int steps = kSteps[fuzz.index(kSteps.size())];
-  const Exercise exercise = (fuzz.bits() & 1) != 0 ? Exercise::American : Exercise::European;
-  const double v = binomial_price(c, sigma, steps, exercise);
+  // One draw picks both, so adding the tree did not change the inputs of later rounds.
+  const std::uint64_t pick = fuzz.bits();
+  const Exercise exercise = (pick & 1) != 0 ? Exercise::American : Exercise::European;
+  const Tree tree = (pick & 2) != 0 ? Tree::LeisenReimer : Tree::CoxRossRubinstein;
+  const double v = binomial_price(c, sigma, steps, exercise, tree);
   CHECK((std::isnan(v) || (std::isfinite(v) && v >= 0.0)));
 
   const bool inputs_ok = is_valid(c) && valid_sigma(sigma) && sigma > 0.0 && c.expiry > 0.0;
@@ -253,13 +263,35 @@ void check_binomial(Fuzz& fuzz, const Contract& c, double sigma) {
   }
   // Inside the documented domain, with a margin so rounding at its edge cannot flip the
   // decision, the tree must produce a number.
-  const double dt = c.expiry / steps;
-  const double move = sigma * std::sqrt(dt);
-  const double width = move * steps;
+  const int n = tree == Tree::LeisenReimer && steps % 2 == 0 ? steps + 1 : steps;
+  const double dt = c.expiry / n;
+  const double drift = (c.rate - c.dividend) * dt;
+  bool arbitrage_free = false;
+  double log_up = 0.0;
+  double log_down = 0.0;
+  if (tree == Tree::CoxRossRubinstein) {
+    log_up = sigma * std::sqrt(dt);
+    log_down = -log_up;
+    arbitrage_free = log_up > 1e-6 && log_up > 1.01 * std::fabs(drift);
+  } else {
+    const double vol = sigma * std::sqrt(c.expiry);
+    const double m = (std::log(c.spot / c.strike) + (c.rate - c.dividend) * c.expiry) / vol;
+    const double d1 = m + 0.5 * vol;
+    const double d2 = m - 0.5 * vol;
+    const double limit = 5.0 * std::sqrt(static_cast<double>(n));
+    arbitrage_free = std::fabs(d1) < limit && std::fabs(d2) < limit;
+    if (arbitrage_free) {
+      const double p = peizer_pratt(d2, n);
+      const double p_star = peizer_pratt(d1, n);
+      log_up = drift + std::log(p_star / p);
+      log_down = drift + std::log((1.0 - p_star) / (1.0 - p));
+    }
+  }
   const double log_s = std::log(c.spot);
-  const bool arbitrage_free = move > 1e-6 && move > 1.01 * std::fabs(c.rate - c.dividend) * dt;
+  const double highest = std::max({n * log_up, n * log_down, 0.0});
+  const double lowest = std::min({n * log_up, n * log_down, 0.0});
   const bool in_range =
-      log_s + width + std::max(-c.rate, 0.0) * c.expiry <= 690.0 && log_s - width >= -690.0;
+      log_s + highest + std::max(-c.rate, 0.0) * c.expiry <= 690.0 && log_s + lowest >= -690.0;
   if (arbitrage_free && in_range) CHECK(!std::isnan(v));
 }
 

@@ -6,7 +6,7 @@
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
 of contracts with SIMD in about 15 ns each and splits them across a fixed thread pool, solves for implied volatility with a solver that
-cannot diverge, and prices American early exercise with a binomial tree. Every formula is checked against textbook
+cannot diverge, and prices American early exercise with two binomial trees. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
 
@@ -28,9 +28,11 @@ reproduced by one command.
   bracket around the root and only takes a Newton step that stays inside it. Otherwise it
   bisects. It starts from the Corrado Miller approximation, so most solves need 3 or 4 price
   evaluations. Prices outside the no arbitrage bounds return a reason instead of a number
-* **Binomial tree for American options.** Cox Ross Rubinstein, rolled back in one array, with
-  early exercise checked at every node. It is independent of the closed form, so comparing
-  the two is a real test
+* **Binomial trees for American options.** Cox Ross Rubinstein and Leisen Reimer share one
+  rollback in one array, with early exercise checked at every node. Leisen Reimer uses the
+  Peizer Pratt inversion to center the tree on the strike, so its European error falls like 1
+  over steps squared instead of 1 over steps. Neither tree calls the closed form price, so
+  comparing them is a real test
 * **No exceptions and no global state.** Failures are return values and every function is pure
 * **A stated input domain.** Spot and strike from `1e-50` to `1e50`, rates and dividends up to
   500% a year either way, expiries up to 100 years. Inside it no function returns NaN, and a
@@ -49,7 +51,7 @@ reproduced by one command.
                                                        | cross check (European)
                                             +---------------------+
                                             |  binomial_price()   |---> American price,
-                                            |  CRR tree, O(N^2)   |     early exercise premium
+                                            |  CRR or LR, O(N^2)  |     early exercise premium
                                             +---------------------+
 ```
 
@@ -66,7 +68,8 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
 | Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
-| American exercise | American at least European, at least intrinsic | Binomial tree on the grid, and an American call without dividends equals the European one |
+| American exercise | American at least European, at least intrinsic | Both binomial trees on the grid, and an American call without dividends equals the European one |
+| Leisen Reimer tree | Converges like 1 over steps squared | Error falls by more than 3.5 each time the steps double, and it is within `1e-4` of Black Scholes on all 960 grid contracts at 501 steps |
 | Robustness | No NaN, crash or undefined behavior on hostile inputs | 60,000 seeded random rounds of ordinary, zero, denormal, huge, infinite and NaN inputs to every public function, 7,921 of them inside the domain |
 | Safety | No memory errors or undefined behavior | Full suite under AddressSanitizer and UndefinedBehaviorSanitizer in CI |
 
@@ -104,6 +107,20 @@ theta        -6.492655  (-0.017788 per day)
 rho          -19.472191  (-0.194722 per 1%)
 american     5.420308  (CRR with 1000 steps, early exercise premium 0.083488)
 ```
+
+`--tree lr` uses the Leisen Reimer tree instead. It needs an odd step count and raises an
+even one by one. At 101 steps it is already within 0.0015 of the 1000 step CRR price above,
+while CRR at 101 steps is 0.014 away.
+
+```bash
+./build/release/optio --type put --spot 100 --strike 95 --expiry 0.5 --rate 0.04 --div 0.01 \
+                      --vol 0.3 --american 101 --tree lr
+```
+```
+american     5.421322  (Leisen-Reimer with 101 steps, early exercise premium 0.084829)
+```
+
+The first six lines are the same as above and are left out.
 
 Price a call on a futures price with Black 76. `--forward` replaces `--spot`, there is no
 dividend yield, and rho holds the forward fixed. `--market` and `--american` work here too.
@@ -146,6 +163,7 @@ Each row shows the median of three consecutive runs.
 | Black 76 price and 5 Greeks | 28.4 | 35.2M |
 | Implied vol (safeguarded Newton) | 139.9 | 7.1M |
 | American option, CRR with 500 steps | 83,931 | 11.9K |
+| American option, Leisen Reimer with 501 steps | 84,032 | 11.9K |
 
 * These times are about a third lower than the table for v1.1.0, with no change to that code.
   The v1.1.0 commit rebuilt and run alternately with this one in the same session gave the
@@ -163,10 +181,52 @@ Each row shows the median of three consecutive runs.
   bracket logic. In an earlier session the Corrado Miller starting guess brought it down from
   384.5 ns and 6.1 evaluations with the older Brenner Subrahmanyam guess
 * The tree does 125,000 node updates at 500 steps, about 0.67 ns each
+* The Leisen Reimer row comes from later runs, in which CRR with 500 steps took 83,609 ns. The
+  two trees share the rollback, so a step costs the same in both. The gain is in accuracy, in
+  the next section
 * The input domain checks and the overflow safe formulas cost nothing measurable. In seven
   paired runs of the old and new code the median time ratio was between 0.90 and 0.98 for
   every row, inside the run to run noise. The comparison is in
   [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+
+### Binomial trees, error against steps
+
+Both trees price the first 200 benchmark contracts as European options, where the Black
+Scholes price is the exact answer, at the same odd step counts. The error is the largest
+absolute error over the 200 contracts, with spot at 100. Errors are deterministic and times
+are the median of three runs of `make bench`, plugged in.
+
+| Steps | CRR max error | CRR ns | Leisen Reimer max error | Leisen Reimer ns |
+|---:|---:|---:|---:|---:|
+| 11 | 0.78 | 95 | 0.0116 | 114 |
+| 25 | 0.34 | 206 | 0.0024 | 219 |
+| 51 | 0.15 | 433 | 0.00060 | 450 |
+| 101 | 0.088 | 949 | 0.00016 | 1,001 |
+| 201 | 0.037 | 2,578 | 0.000040 | 2,579 |
+| 401 | 0.021 | 8,457 | 0.000010 | 8,454 |
+| 801 | 0.011 | 31,294 | 0.0000025 | 31,258 |
+| 1601 | 0.0047 | 120,212 | 0.00000063 | 120,086 |
+| 3201 | 0.0025 | 472,586 | 0.00000016 | 472,239 |
+
+* Leisen Reimer error falls by about 4 each time the steps double, which is 1 over steps
+  squared. CRR error falls by about 2, which is 1 over steps, and on any one contract it
+  oscillates because the strike lands at a different place between nodes as steps change
+* A step costs the same in both trees. A European price takes about 0.09 ns per node update
+  at 3201 steps, and clang reports that loop vectorized, two doubles at a time. The American
+  loop checks early exercise at every node, clang reports it not vectorized, and it takes
+  0.67 ns per node above
+* At equal accuracy Leisen Reimer is far faster. For a worst error below 0.01 CRR needs 1601
+  steps and 120 microseconds, Leisen Reimer 25 steps and 219 ns, about 550 times less. For
+  0.001 Leisen Reimer needs 51 steps (450 ns) and for 0.0001 it needs 201 steps (2.6
+  microseconds). CRR does not reach 0.001 within 3201 steps, the largest count measured
+* For American options the gain is smaller. Early exercise adds a kink in the value along a
+  boundary the tree cannot center on, so both trees converge like 1 over steps. On the at the
+  money put in the tests (S = K = 100, T = 1, r = 5%, vol = 20%) the `optio` CLI gives
+  6.090358 with Leisen Reimer at 20,001 steps and 6.090333 with CRR at 20,000. Leisen Reimer
+  at 1001 steps gives 6.090082 and CRR at 2000 steps 6.089990, so half the steps land a little
+  closer
+
+The method is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Latency per call
 

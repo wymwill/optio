@@ -209,6 +209,74 @@ and 667 before against 208, 542 and 834 after for implied vol, which moved with 
 rows. Implied vol needs 3.83 evaluations on average and 16 at worst in both. The README table
 for the single thread rows still shows the Black 76 runs.
 
+## Binomial trees
+
+`optio_bench` times the American price for both trees on the first 1,000 contracts, CRR with
+500 steps and Leisen Reimer with 501, the nearest odd count. It then prices the first 200
+contracts as European options with both trees at 11, 25, 51, 101, 201, 401, 801, 1601 and
+3201 steps. Leisen Reimer needs odd counts and CRR gets the same ones. For each count it
+reports the largest absolute error against the Black Scholes price, which is exact for a
+European option, and the median ns per price over 5 timed passes after a warm up. The errors
+do not depend on the machine, so they are identical in every run.
+
+A last table takes three error targets, `1e-2`, `1e-3` and `1e-4`, and shows the fewest
+listed steps with which each tree reaches it, with the time and the ratio of the two times.
+The step counts form a grid, so a tree may reach a target with fewer steps than the table
+shows. CRR reaches only `1e-2` within 3201 steps.
+
+### Results
+
+Three runs of `./build/release/optio_bench`, plugged in, median of the three for every time.
+
+| Steps | CRR max error | CRR ns | Leisen Reimer max error | Leisen Reimer ns |
+|---:|---:|---:|---:|---:|
+| 11 | `7.83e-01` | 95 | `1.16e-02` | 114 |
+| 25 | `3.37e-01` | 206 | `2.42e-03` | 219 |
+| 51 | `1.47e-01` | 433 | `6.01e-04` | 450 |
+| 101 | `8.78e-02` | 949 | `1.56e-04` | 1,001 |
+| 201 | `3.74e-02` | 2,578 | `3.96e-05` | 2,579 |
+| 401 | `2.15e-02` | 8,457 | `9.99e-06` | 8,454 |
+| 801 | `1.08e-02` | 31,294 | `2.51e-06` | 31,258 |
+| 1601 | `4.70e-03` | 120,212 | `6.29e-07` | 120,086 |
+| 3201 | `2.53e-03` | 472,586 | `1.57e-07` | 472,239 |
+
+| Max error target | CRR steps | CRR ns | Leisen Reimer steps | Leisen Reimer ns | Speedup |
+|---|---:|---:|---:|---:|---:|
+| `1e-2` | 1601 | 120,212 | 25 | 219 | 549 |
+| `1e-3` | more than 3201 | | 51 | 450 | |
+| `1e-4` | more than 3201 | | 201 | 2,579 | |
+
+* The two trees cost the same per step to within run to run noise. They share one rollback
+  and differ only in three numbers computed before it
+* The European rollback runs at about 0.09 ns per node update at 3201 steps. Compiled with
+  `-Rpass=loop-vectorize`, clang reports the European version of that loop vectorized with
+  width 2 and the American version, which checks early exercise at every node, not vectorized
+* From 11 to 101 steps Leisen Reimer took 13 to 52 ns more per price than CRR. Its setup
+  makes a few more `log`, `exp` and `expm1` calls. From 201 steps on the two are within noise
+
+### Before and after
+
+The change adds the Leisen Reimer tree, moves the CRR tree onto the shared rollback and adds
+the new rows and tables. Three runs before and three after, median of the three, plugged in.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 30.8 | 31.4 |
+| Black Scholes price, batch | 14.8 | 14.8 |
+| Price and 5 Greeks | 27.0 | 27.2 |
+| Black 76 price | 27.6 | 27.4 |
+| Black 76 price and 5 Greeks | 28.3 | 28.2 |
+| Implied vol | 141.2 | 141.6 |
+| American option, CRR with 500 steps | 83,508 | 83,609 |
+| American option, Leisen Reimer with 501 steps | | 84,032 |
+
+Every existing row moved by 2 percent or less, so the shared rollback costs CRR nothing
+measurable. Latency per call was 41, 42 and 83 ns (p50, p99, p99.9) for the price in both, 41,
+42 and 125 before against 41, 42 and 84 after for price and Greeks, and 125, 375 and 542 before
+against 125, 334 and 542 after for implied vol. Implied vol needs 3.83 evaluations on average
+and 16 at worst in both. The checksum changed because it now also sums the new tree rows.
+The README table for the other rows still shows the Black 76 runs.
+
 ## Charts
 
 `make plots` redraws the three README charts. The price, delta and gamma charts are
