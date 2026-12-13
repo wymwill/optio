@@ -1,7 +1,8 @@
 # Architecture
 
 Optio is a small library with two front ends. Every function is pure. There is no global
-state, no allocation outside the binomial tree and no I/O inside the library.
+state and no I/O inside the library. Only the binomial tree allocates, and `BatchPool`, which
+allocates and starts its threads once when it is constructed and never again.
 
 ## Components
 
@@ -13,6 +14,7 @@ state, no allocation outside the binomial tree and no I/O inside the library.
 | Black 76 | `optio/black76.hpp` | `FuturesContract`, price, five Greeks and bounds for options on futures |
 | Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
 | Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
+| Batch pool | `optio/batch_pool.hpp` | The batch split across a fixed pool of threads |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
 | Binomial tree | `optio/binomial.hpp` | Cox Ross Rubinstein pricer for American and European exercise |
 
@@ -33,7 +35,7 @@ state, no allocation outside the binomial tree and no I/O inside the library.
    +--------------------------------------------------------------+
 ```
 
-Dependencies only point down. `implied_vol` and `black76` call `black_scholes`, and every module uses
+Dependencies only point down. `batch_pool` calls `batch`. `implied_vol` and `black76` call `black_scholes`, and every module uses
 `types` and `normal`. The binomial tree is deliberately independent of the closed form, so
 comparing the two is a real test and not a tautology.
 
@@ -62,6 +64,17 @@ a polynomial. `log` reads the exponent bits and sums an atanh series. N(x) is Ha
 approximation with both branches computed and one selected. clang reports the loop as
 vectorized, two doubles per NEON instruction on Apple silicon. The scalar functions keep the
 standard library, so they stay exact in the far tails.
+
+**Batch pool.** `BatchPool` starts `threads - 1` workers in its constructor and the calling
+thread does the last share of the work. A call to `price` stores the job, bumps an atomic
+generation counter and wakes the workers with `std::atomic::notify_all`, prices chunk 0 itself
+and then sleeps on a second atomic counter until every worker has finished. The waits use
+C++20 `std::atomic::wait`, which spins briefly and then sleeps in the kernel, so there is no
+mutex, no condition variable and no allocation per call. Chunk k starts at `k n / threads`
+rounded up to the next 128 byte boundary of the output address, so each cache line of the
+output belongs to exactly one thread. Every chunk runs `bs_price_batch`, so the result is bit
+for bit the single thread result. A batch below 256 contracts per thread is priced on the
+calling thread alone, because waking the workers would cost more than it saves.
 
 **Implied volatility.** `implied_vol` validates the inputs and rejects prices outside the no
 arbitrage bounds. It then iterates on `bs_price_and_greeks`. The price gives the error, vega

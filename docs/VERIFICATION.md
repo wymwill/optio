@@ -76,6 +76,23 @@ independently in Python from the same formula.
 The far tail is why the scalar pricer keeps `erfc`. For a batch of prices the absolute error is
 what matters, and it is at the last bit.
 
+`tests/batch_pool_test.cpp`
+
+| Check | Result |
+|---|---|
+| `BatchPool::price` against `bs_price_batch` for 1, 2, 3, 4, 8 and 16 threads on 11 batch sizes from 0 to 20,000 | equal bit for bit, compared with `memcmp` |
+| The same output shifted by 0 to 15 doubles, so it starts at every offset within a cache line | equal bit for bit |
+| Chunk edges for 2, 3, 4, 7 and 15 threads and 16 output offsets | increasing, inside the batch and on a 128 byte boundary |
+| Batches just below, at and above the default cutoff, and below an explicit one | equal bit for bit |
+| 200 calls in a row on one pool | equal bit for bit every time |
+
+The suite also passes under ThreadSanitizer, which is not one of the CI presets. It was run
+locally with this command, then `optio_tests -ts="batch pool"` in that build folder.
+
+```bash
+cmake -S . -B build/tsan -DCMAKE_BUILD_TYPE=Debug -DOPTIO_SANITIZE=OFF -DCMAKE_CXX_FLAGS="-fsanitize=thread -O1" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" && cmake --build build/tsan --target optio_tests
+```
+
 ## Implied volatility
 
 `tests/implied_vol_test.cpp`

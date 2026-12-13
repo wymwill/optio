@@ -19,9 +19,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
+#include <thread>
 #include <vector>
 
 #include "optio/batch.hpp"
+#include "optio/batch_pool.hpp"
 #include "optio/binomial.hpp"
 #include "optio/black76.hpp"
 #include "optio/black_scholes.hpp"
@@ -128,6 +131,42 @@ double batch_ns_per_contract(Columns& cols, int reps, double& checksum) {
   return samples[samples.size() / 2];
 }
 
+// Median ns per call of f() over reps calls, after one warm up call. With idle true each
+// call waits 1 ms first, long enough for pool workers to stop spinning and go to sleep.
+template <typename F>
+double median_call_ns(int reps, bool idle, F f) {
+  f();
+  std::vector<double> samples;
+  for (int r = 0; r < reps; ++r) {
+    if (idle) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto start = Clock::now();
+    f();
+    const auto stop = Clock::now();
+    samples.push_back(std::chrono::duration<double, std::nano>(stop - start).count());
+  }
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
+}
+
+// The first n rows of cols.
+optio::ContractBatch prefix(const Columns& cols, std::size_t n) {
+  return {std::span(cols.type).first(n),   std::span(cols.spot).first(n),
+          std::span(cols.strike).first(n), std::span(cols.expiry).first(n),
+          std::span(cols.rate).first(n),   std::span(cols.dividend).first(n),
+          std::span(cols.sigma).first(n)};
+}
+
+// Median ns per contract of pool.price on the first n rows. A pool of 1 thread calls
+// bs_price_batch directly, so its row is the single thread baseline.
+double pool_ns_per_contract(optio::BatchPool& pool, Columns& cols, std::size_t n, int reps,
+                            bool idle, double& checksum) {
+  const optio::ContractBatch in = prefix(cols, n);
+  const std::span<double> out = std::span(cols.out).first(n);
+  const double ns = median_call_ns(reps, idle, [&] { pool.price(in, out); });
+  for (const double v : out) checksum += v;
+  return ns / static_cast<double>(n);
+}
+
 struct Percentiles {
   double p50, p99, p999, max;
 };
@@ -229,6 +268,29 @@ int main(int argc, char** argv) {
   });
   const ClockInfo clock = measure_clock(n);
 
+  // Multithreaded batch. Every pool is built once, outside the timing, with min_parallel 0 so
+  // that even small batches go to the workers and the break even size is visible.
+  const unsigned all_cores = std::max(std::thread::hardware_concurrency(), 1U);
+  std::vector<unsigned> thread_counts{1, 2, 4};
+  if (all_cores > 4) thread_counts.push_back(all_cores);
+  const std::vector<std::size_t> sweep_sizes =
+      quick ? std::vector<std::size_t>{256, 2'000}
+            : std::vector<std::size_t>{256, 1'024, 2'048, 4'096, 8'192, 16'384, 32'768, 100'000};
+  const int pool_reps = quick ? 5 : 101;
+  std::vector<double> scaling;                                 // ns per contract on the whole batch
+  std::vector<std::vector<double>> sweep(sweep_sizes.size());  // [size][thread count], hot
+  std::vector<std::vector<double>> cold(sweep_sizes.size());   // the same after 1 ms idle
+  for (const unsigned t : thread_counts) {
+    optio::BatchPool pool(t, 0);
+    scaling.push_back(pool_ns_per_contract(pool, cols, n, reps * 5, false, checksum));
+    for (std::size_t i = 0; i < sweep_sizes.size(); ++i) {
+      sweep[i].push_back(
+          pool_ns_per_contract(pool, cols, sweep_sizes[i], pool_reps, false, checksum));
+      cold[i].push_back(
+          pool_ns_per_contract(pool, cols, sweep_sizes[i], pool_reps, true, checksum));
+    }
+  }
+
   // Accuracy check on the same inputs: the solver must recover every sigma.
   double worst_iv_error = 0.0;
   for (const Input& in : inputs) {
@@ -256,6 +318,28 @@ int main(int argc, char** argv) {
   lrow("Black-Scholes price", l_price);
   lrow("price + 5 Greeks", l_greeks);
   lrow("implied vol", l_iv);
+  std::printf(
+      "\n| batch of %zu, threads | ns / contract | contracts / sec | speedup |\n"
+      "|---|---:|---:|---:|\n",
+      n);
+  for (std::size_t j = 0; j < thread_counts.size(); ++j) {
+    std::printf("| %u | %.2f | %.1fM | %.2f |\n", thread_counts[j], scaling[j], 1e3 / scaling[j],
+                scaling[0] / scaling[j]);
+  }
+  const auto sweep_table = [&](const char* title, const std::vector<std::vector<double>>& t) {
+    std::printf("\n| %s, ns / contract |", title);
+    for (const unsigned c : thread_counts) std::printf(" %u thr |", c);
+    std::printf("\n|---|");
+    for (std::size_t j = 0; j < thread_counts.size(); ++j) std::printf("---:|");
+    std::printf("\n");
+    for (std::size_t i = 0; i < sweep_sizes.size(); ++i) {
+      std::printf("| %zu |", sweep_sizes[i]);
+      for (const double v : t[i]) std::printf(" %.2f |", v);
+      std::printf("\n");
+    }
+  };
+  sweep_table("batch size, back to back calls", sweep);
+  sweep_table("batch size, after 1 ms idle", cold);
   std::printf(
       "\nlatency samples include one clock read pair, median overhead %.1f ns, clock resolution "
       "%.1f ns. nothing is subtracted.\n",

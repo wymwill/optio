@@ -109,6 +109,106 @@ Black Scholes for the price and 0.9 ns more with Greeks, because it computes the
 factor twice and then recomputes rho. The README table and the latency chart now show the
 after runs.
 
+## Multithreaded batch
+
+`optio_bench` builds one `BatchPool` for 1, 2, 4 and all hardware threads, outside the timing
+and with the cutoff set to 0, so every batch goes to the workers. A pool of 1 thread calls
+`bs_price_batch` directly, so its row is the single thread baseline. It then times one call
+per sample and reports the median.
+
+* **Scaling.** The whole 100,000 contract batch, 55 samples per thread count.
+* **Back to back calls.** The first n contracts, 101 calls in a row. The workers finished the
+  previous call microseconds earlier and are still spinning inside `std::atomic::wait`, so
+  waking them is cheap. This is the best case, a pool fed without pause.
+* **After 1 ms idle.** The same, with a 1 ms sleep before every call. The workers have gone to
+  sleep in the kernel and each call pays to wake them. This is the case that sets the cutoff.
+  The sleep also lets the core slow down, which is why even 1 thread is slower at 256 contracts.
+
+### False sharing
+
+Cores keep their caches coherent one line at a time, 128 bytes on Apple silicon and 64 on x86.
+When two cores write different doubles that sit in the same line, each write takes the line
+away from the other core, so the line moves back and forth between their caches even though
+the data does not overlap. That is false sharing, and it can make threads slower than one.
+`BatchPool` avoids it on the output by rounding every chunk edge up to a 128 byte boundary of
+the output address, so each line of the output is written by exactly one thread, whatever
+the alignment of the array. The inputs are only read, and lines that are only read can sit in
+many caches at once. The two shared counters are each on their own line, and the job is
+written once per call by the caller before any worker reads it.
+
+### Results
+
+Three runs of `./build/release/optio_bench`, median of the three for every cell, on battery at
+2% charge. The CPU was throttling, and the single thread time moved from 22 to 30 ns per
+contract within one run, so compare columns within a row, not runs on different days.
+
+| Batch of 100,000, threads | ns per contract | Contracts per second | Speedup |
+|---|---:|---:|---:|
+| 1 | 23.07 | 43.3M | 1.00 |
+| 2 | 11.25 | 88.9M | 2.00 |
+| 4 | 5.74 | 174.2M | 3.91 |
+| 15 | 4.26 | 234.7M | 5.43 |
+
+Back to back calls, ns per contract.
+
+| Batch size | 1 thread | 2 threads | 4 threads | 15 threads |
+|---:|---:|---:|---:|---:|
+| 256 | 25.06 | 12.70 | 7.16 | 233.56 |
+| 1,024 | 28.08 | 14.49 | 7.53 | 42.85 |
+| 2,048 | 29.87 | 14.49 | 7.37 | 25.11 |
+| 4,096 | 30.13 | 15.11 | 7.28 | 16.47 |
+| 8,192 | 29.28 | 15.09 | 7.62 | 12.19 |
+| 16,384 | 25.14 | 14.77 | 7.92 | 9.89 |
+| 32,768 | 22.47 | 12.63 | 7.55 | 6.83 |
+| 100,000 | 22.44 | 11.25 | 5.65 | 3.77 |
+
+After 1 ms idle, ns per contract.
+
+| Batch size | 1 thread | 2 threads | 4 threads | 15 threads |
+|---:|---:|---:|---:|---:|
+| 256 | 50.13 | 144.21 | 146.32 | 299.48 |
+| 1,024 | 29.58 | 22.62 | 21.44 | 40.49 |
+| 2,048 | 29.17 | 18.41 | 14.38 | 24.35 |
+| 4,096 | 29.27 | 16.65 | 10.73 | 16.10 |
+| 8,192 | 29.57 | 15.69 | 9.08 | 11.92 |
+| 16,384 | 29.12 | 15.45 | 8.22 | 9.98 |
+| 32,768 | 23.33 | 14.85 | 8.04 | 8.85 |
+| 100,000 | 22.63 | 11.58 | 6.67 | 4.38 |
+
+* With workers awake, 2 and 4 threads pay off at every size measured, down to 256 contracts.
+  15 threads do not pay off until about 2,048, because waking 14 threads costs tens of
+  microseconds. A call of 256 contracts takes about 60
+* With workers asleep, threads do not pay off at 256 contracts for any count. 2 and 4 threads
+  win from 1,024 and 15 threads from 2,048. The break even size is therefore between 256 and
+  1,024 for 2 and 4 threads and between 1,024 and 2,048 for 15
+* The default cutoff, 256 contracts per thread, gives 512, 1,024 and 3,840 for 2, 4 and 15
+  threads, at or above every measured break even
+* 15 threads reach only 5.4 times one thread. This M5 Pro has 5 performance and 10 efficiency
+  cores, the chunks are equal, and the call ends when the slowest core finishes
+
+### Before and after
+
+The change adds `BatchPool` and the new benchmark tables and does not touch the code behind
+the existing rows. Three runs before and three after, median of the three.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 28.2 | 37.1 |
+| Black Scholes price, batch | 15.5 | 18.8 |
+| Price and 5 Greeks | 28.9 | 34.7 |
+| Black 76 price | 29.6 | 35.2 |
+| Black 76 price and 5 Greeks | 31.0 | 39.3 |
+| Implied vol | 153.4 | 197.0 |
+| American option, CRR with 500 steps | 96,001 | 127,410 |
+
+Every row is slower after by 19 to 33 percent, including the tree, which shares no code with
+the batch. Within each set the slowest run was up to 1.65 times the fastest, and the battery
+stayed at 2% throughout, so this is throttling and not the change. Latency per call was 41,
+42 and 84 ns (p50, p99, p99.9) before against 42, 84 and 84 after for the price, and 166, 417
+and 667 before against 208, 542 and 834 after for implied vol, which moved with the throughput
+rows. Implied vol needs 3.83 evaluations on average and 16 at worst in both. The README table
+for the single thread rows still shows the Black 76 runs.
+
 ## Charts
 
 `make plots` redraws the three README charts. The price, delta and gamma charts are

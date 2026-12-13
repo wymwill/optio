@@ -5,7 +5,7 @@
 
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
-of contracts with SIMD in about 15 ns each, solves for implied volatility with a solver that
+of contracts with SIMD in about 15 ns each and splits them across a fixed thread pool, solves for implied volatility with a solver that
 cannot diverge, and prices American early exercise with a binomial tree. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
@@ -20,6 +20,10 @@ reproduced by one command.
 * **A batch API built for SIMD.** One array per field, no branches in the loop, and its own
   `exp`, `log` and normal CDF written as plain arithmetic, so the compiler vectorizes the
   whole loop. It matches the scalar price to within `1e-14` times spot
+* **A thread pool for big batches.** `BatchPool` starts its threads once and lets them sleep
+  between calls, so a call creates no thread, takes no lock and allocates nothing. Each thread
+  prices one contiguous chunk whose edges fall on cache line boundaries of the output, so no
+  two threads write the same line and the result is bit for bit the single thread result
 * **Implied vol that always converges.** Price rises strictly with vol, so the solver keeps a
   bracket around the root and only takes a Newton step that stays inside it. Otherwise it
   bisects. It starts from the Corrado Miller approximation, so most solves need 3 or 4 price
@@ -58,6 +62,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Reference prices | Match published values | Hull Examples 15.6 and 21.1, plus a 12 digit reference (S = K = 100, T = 1, r = 5%, vol = 20%) |
 | Put call parity | Holds to `1e-10` | 480 call and put pairs, in and out of the money, 1 week to 3 years, negative rates, dividends |
 | Batch pricing | Equals the scalar price | 972 contracts within `1e-14` times spot, and fast `exp`, `log` and N checked against the standard library |
+| Multithreaded batch | Equals the single thread batch exactly | 1 to 16 threads on 11 batch sizes, outputs shifted off the cache line, chunk edges on cache lines, bit for bit, plus a local ThreadSanitizer run |
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
 | Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
@@ -182,6 +187,31 @@ the mean. These samples include the clock read, and the clock on Apple silicon t
 
 The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
+### Multithreaded batch
+
+`BatchPool` on the same 100,000 contracts, from `make bench`. These runs were taken on battery
+at 2% charge with the CPU visibly throttled, so the absolute times are slower than the table
+above. Each figure is the median of three runs, and within a run all thread counts share the
+same machine state, so the speedups are the part to compare.
+
+| Threads | ns per contract | Contracts per second | Speedup |
+|---|---:|---:|---:|
+| 1 | 23.07 | 43.3M | 1.00 |
+| 2 | 11.25 | 88.9M | 2.00 |
+| 4 | 5.74 | 174.2M | 3.91 |
+| 15 (all cores) | 4.26 | 234.7M | 5.43 |
+
+* Up to 4 threads the speedup is close to linear. The M5 Pro has 5 performance cores and 10
+  efficiency cores, and every thread gets an equal chunk, so with 15 threads the call waits for
+  the slower efficiency cores
+* Threads do not pay off below about 1,000 contracts. After 1 ms idle the workers are asleep,
+  and 256 contracts take 50 ns each on one thread against 144 ns on 2 threads and 299 ns on 15.
+  At 1,024 contracts 2 and 4 threads already win (22.6 and 21.4 ns against 29.6), and 15
+  threads win from 2,048 (24.4 against 29.2). By default a batch below 256 contracts per
+  thread stays on the calling thread
+* The full sweep over batch sizes, for workers that are still awake and for workers that were
+  asleep, is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+
 ## Charts
 
 `make plots` builds Release and runs [tools/plot.py](tools/plot.py), which calls the `optio`
@@ -206,7 +236,8 @@ table above, which takes the median of three runs.
 ## Layout
 
 ```
-include/optio/   types, normal, fast_math, black_scholes, black76, batch, implied_vol, binomial
+include/optio/   types, normal, fast_math, black_scholes, black76, batch, batch_pool,
+                 implied_vol, binomial
 src/             implementations
 apps/            optio command line pricer
 bench/           optio_bench throughput benchmark
