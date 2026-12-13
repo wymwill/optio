@@ -110,6 +110,27 @@ cmake -S . -B build/tsan -DCMAKE_BUILD_TYPE=Debug -DOPTIO_SANITIZE=OFF -DCMAKE_C
 Grid points whose price equals a bound to within `1e-9` times spot are skipped, because in
 double precision such a price carries no information about vol.
 
+`tests/implied_vol_batch_test.cpp`
+
+The rows are every grid contract priced at its vol, at its lower and upper bound, `1e-6` times
+spot inside each bound, below the lower bound and at NaN, plus four contracts outside the
+domain. That is 6,724 rows, and every status the solver can return appears.
+
+| Check | Result |
+|---|---|
+| `implied_vol_batch` against `implied_vol` on all 6,724 rows | the same status on every row and the same evaluation count on every row, measured |
+| Sigma of the 2,330 solved rows | within `max(1e-11, 2.5e-10 / vega)` of the scalar sigma, worst `1.4e-7` on a low vega row |
+| Price at the batch sigma | within `1e-10` of the target, plus `1e-13` times spot |
+| The same rows shifted by 1, 255 and 999, so blocks of 256 end at other rows | identical results row by row |
+| `sigma_max` of 1, `max_iterations` of 2, loose tolerances | the same status as the scalar solver, evaluation count within one |
+| NaN `sigma_max`, no iterations allowed, a negative tolerance | every row `InvalidInput` with sigma 0 and no evaluations |
+| A vol above `sigma_max` | `AboveUpperBound`, and 400% vol recovered to `1e-8` |
+| Empty batch | writes nothing |
+
+The test allows the evaluation count to differ by one, because the batch prices with the fast
+`exp` and N. A contract whose final price error lands within about `1e-14` of the tolerance
+could stop one step apart. On these rows none does.
+
 ## Binomial tree
 
 `tests/binomial_test.cpp`
@@ -151,11 +172,14 @@ NaN), a random magnitude anywhere in the double range, or a raw random bit patte
 | `implied_vol` with any contract, target and options | a valid status, never NaN, `InvalidInput` for anything outside the domain, never `NoConvergence` with the default options |
 | `binomial_price` with either tree and step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
 | `bs_price_batch` on all rows, valid or not | no crash or sanitizer report, valid rows equal the scalar price to `1e-12` times the payoff scale |
+| `implied_vol_batch` on all rows with their implied vol targets, valid or not | the same status as `implied_vol` on every row, never NaN, and on the 1,610 solved rows sigma within the price tolerance plus `1e-13` times the payoff scale, divided by vega |
 | `norm_pdf`, `norm_cdf`, `fast::exp`, `fast::log`, `fast::norm_cdf` on 200,000 hostile values | results in range, NaN passes through `fast::exp` as NaN |
 
 Out of 60,000 rounds, 7,921 contracts land inside the domain and 6,241 of those also get a
-valid sigma, so each is compared between the batch and the scalar price. The whole test runs
-in about 1.3 seconds under the sanitizers.
+valid sigma, so each is compared between the batch and the scalar price. The sigma bound of the
+batch implied vol has the payoff scale term because a spot as large as `6e18` makes the fast
+price's error far larger than the `1e-10` price tolerance. The whole test runs in about 1
+second under the sanitizers.
 
 It found five real problems, each now pinned by a fixed test case.
 
@@ -176,5 +200,6 @@ Each fix was checked by reverting it alone and watching the test fail.
 ## Benchmark accuracy gate
 
 `optio_bench` solves implied vol again for all 100,000 benchmark contracts and exits with a
-nonzero code if any recovered sigma is off by more than `1e-6`. CI runs it in Release on every
+nonzero code if any recovered sigma is off by more than `1e-6`, from the scalar solver or from
+the batch solver. CI runs it in Release on every
 push.

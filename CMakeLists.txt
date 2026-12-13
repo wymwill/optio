@@ -65,7 +65,8 @@ if(OPTIO_BUILD_TESTS)
   add_executable(optio_tests
     tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp
     tests/binomial_test.cpp tests/batch_test.cpp tests/fast_math_test.cpp
-    tests/robustness_test.cpp tests/black76_test.cpp tests/batch_pool_test.cpp)
+    tests/robustness_test.cpp tests/black76_test.cpp tests/batch_pool_test.cpp
+    tests/implied_vol_batch_test.cpp)
   target_link_libraries(optio_tests PRIVATE optio doctest::doctest)
   add_test(NAME optio_tests COMMAND optio_tests)
 endif()

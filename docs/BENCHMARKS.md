@@ -10,7 +10,9 @@ How `bench/bench.cpp` measures the numbers in the README.
    **median** time per call (batch time divided by batch size).
 4. It sums every result into a printed checksum, so the optimizer cannot remove the work.
 5. It solves implied vol again for every contract and exits with code 1 if any recovered
-   sigma is off by more than `1e-6`.
+   sigma is off by more than `1e-6`, from the scalar solver or from the batch solver. It also
+   prints how many rows of the batch differ from the scalar solver in status or in evaluation
+   count.
 
 ## Why time the batch
 
@@ -276,6 +278,85 @@ measurable. Latency per call was 41, 42 and 83 ns (p50, p99, p99.9) for the pric
 against 125, 334 and 542 after for implied vol. Implied vol needs 3.83 evaluations on average
 and 16 at worst in both. The checksum changed because it now also sums the new tree rows.
 The README table for the other rows still shows the Black 76 runs.
+
+## Batch implied vol
+
+`optio_bench` passes the same 100,000 contracts and their prices to `implied_vol_batch` in one
+call as a structure of arrays and times 11 such calls after a warm up. It reports the median
+time divided by 100,000, so the row is ns per solve and compares directly with the scalar row.
+
+### How it works
+
+The batch takes the rows 256 at a time. A first pass checks each row exactly as `implied_vol`
+does and writes the result of every row that needs no iteration (invalid input, a price at or
+beyond a bound). The other rows become lanes, with their discounted spot and strike, `ln(S/K)`
+and starting guess computed once with the same standard library calls as the scalar solver.
+
+Then the block steps in lockstep. One step is one pass over the unfinished lanes that prices
+each at its current sigma with the fast `exp` and N, shrinks its bracket and picks the Newton
+step or the midpoint with a select instead of a branch. A second pass writes each lane's
+result and packs the unfinished lanes to the front, moving the write position only past a
+lane that is still running. The next step runs over fewer lanes. Without the packing every
+lane would run as many steps as the slowest lane of its block.
+
+Compiled with `-Rpass=loop-vectorize`, Apple clang 21 reports the step loop vectorized with
+width 2 only because of `#pragma clang loop vectorize(enable)` on it. Without the pragma its
+cost model leaves the loop scalar. The pragma is guarded to clang, since GCC does not know it.
+
+### Choices that were measured
+
+These came from a temporary harness that counted evaluations per block and timed the scalar
+solver and the batch on the same 100,000 contracts, 11 passes and the median, in three rounds,
+with the library source changed by hand for each variant. The harness is not part of the repository, so treat them as the
+reason for the choices, not as results to reproduce.
+
+* On the benchmark set the slowest lane of a block of 256 needs 7 to 16 evaluations, 12 in
+  the median block, while the average is 3.83. Without the packing the steps would price 3.1
+  times as many lanes
+* Without the pragma the batch took 101 to 105 ns per solve, with it 77 to 85 ns
+* Blocks of 32, 64 and 128 lanes took 103 to 111 ns, blocks of 256, 512 and 1,024 took 84 to
+  87 ns. 256 lanes of state take 26 KB, small enough for the L1 cache
+* Using the fast `exp` and `log` in the setup pass as well took 81 to 83 ns against about 84,
+  too little to give up identical statuses at the bounds, so the setup keeps the standard
+  library
+
+### Results
+
+Three runs of `./build/release/optio_bench`, plugged in, median of the three.
+
+| Operation | ns per solve | Solves per second |
+|---|---:|---:|
+| Implied vol, one call per contract | 140.6 | 7.1M |
+| Implied vol, batch of 100,000 | 86.6 | 11.5M |
+
+The batch is 1.62 times faster. Both need 3.83 price evaluations on average and 16 at worst,
+both recover every sigma within `6.53e-07`, and all 100,000 rows have the same status and the
+same evaluation count in the batch as in the scalar solver.
+
+### Before and after
+
+The change adds the batch solver and its benchmark row and moves the starting guess and the
+option checks of the scalar solver into helpers it shares with the batch. Three runs before
+and three after, median of the three, plugged in.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 29.9 | 31.5 |
+| Black Scholes price, batch | 14.8 | 14.9 |
+| Price and 5 Greeks | 26.7 | 26.9 |
+| Black 76 price | 27.4 | 27.4 |
+| Black 76 price and 5 Greeks | 27.7 | 28.2 |
+| Implied vol | 138.7 | 140.6 |
+| Implied vol, batch | | 86.6 |
+| American option, CRR with 500 steps | 83,576 | 82,491 |
+| American option, Leisen Reimer with 501 steps | 87,865 | 82,834 |
+
+The scalar implied vol moved by 1.4 percent and the other rows by 5 percent or less in either
+direction, which is run to run noise. The first after run had a Black Scholes price of 37.2 ns
+and the other two 31.5 and 30.7. Latency per call was 41, 42 and 84 ns (p50, p99, p99.9)
+before against 41, 42 and 83 after for the price, and 125, 334 and 541 before against 125, 334
+and 542 after for implied vol. The checksum changed because it now also sums the batch
+sigmas. The README table for the other rows still shows the Black 76 runs.
 
 ## Charts
 

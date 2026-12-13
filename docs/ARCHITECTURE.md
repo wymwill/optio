@@ -15,7 +15,7 @@ allocates and starts its threads once when it is constructed and never again.
 | Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
 | Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
 | Batch pool | `optio/batch_pool.hpp` | The batch split across a fixed pool of threads |
-| Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
+| Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure, one contract or a structure of arrays |
 | Binomial trees | `optio/binomial.hpp` | Cox Ross Rubinstein and Leisen Reimer pricers for American and European exercise |
 
 ```
@@ -83,6 +83,14 @@ root. A Newton step that would leave the bracket becomes a bisection step. The f
 comes from the Corrado Miller approximation on forward adjusted inputs. The upper end of the
 bracket is never priced up front. If the true vol is above `sigma_max`, the iteration converges
 onto the cap and the solver reports `AboveUpperBound`.
+
+**Batch implied volatility.** `implied_vol_batch` takes one span per field plus the prices and
+writes one `IvResult` per row. It loads up to 256 rows into a block of lanes on the stack,
+checking and discounting each with the same code as `implied_vol`, so no allocation happens.
+Then every unfinished lane takes the same safeguarded Newton step in one branch free loop,
+with masks in place of the scalar solver's branches, and the price and vega come from
+`fast_math.hpp` so clang vectorizes it. After each step a second loop writes each lane's
+result and packs the lanes still running to the front, so the next step only touches those.
 
 **American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
 them back in place. For American exercise it takes the larger of holding and exercising at

@@ -6,7 +6,7 @@
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
 of contracts with SIMD in about 15 ns each and splits them across a fixed thread pool, solves for implied volatility with a solver that
-cannot diverge, and prices American early exercise with two binomial trees. Every formula is checked against textbook
+cannot diverge, one at a time or many at once with SIMD, and prices American early exercise with two binomial trees. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
 
@@ -28,6 +28,11 @@ reproduced by one command.
   bracket around the root and only takes a Newton step that stays inside it. Otherwise it
   bisects. It starts from the Corrado Miller approximation, so most solves need 3 or 4 price
   evaluations. Prices outside the no arbitrage bounds return a reason instead of a number
+* **Batch implied vol in lockstep.** `implied_vol_batch` runs the same safeguarded Newton step
+  on 256 contracts at a time with no branches, so clang vectorizes it, and per lane masks pick
+  Newton or bisection and mark the lanes that have converged. After each step the unfinished
+  lanes move to the front, so one slow contract does not make its neighbours wait. It gives the
+  same status as the scalar solver on every row tested
 * **Binomial trees for American options.** Cox Ross Rubinstein and Leisen Reimer share one
   rollback in one array, with early exercise checked at every node. Leisen Reimer uses the
   Peizer Pratt inversion to center the tree on the strike, so its European error falls like 1
@@ -68,6 +73,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
 | Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
+| Batch implied vol | Matches the scalar solver | 6,724 grid rows at, inside and beyond the bounds, the same status on every row and the same evaluation count, 2,330 solved with sigma within the stopping tolerance, plus 60,000 random rows |
 | American exercise | American at least European, at least intrinsic | Both binomial trees on the grid, and an American call without dividends equals the European one |
 | Leisen Reimer tree | Converges like 1 over steps squared | Error falls by more than 3.5 each time the steps double, and it is within `1e-4` of Black Scholes on all 960 grid contracts at 501 steps |
 | Robustness | No NaN, crash or undefined behavior on hostile inputs | 60,000 seeded random rounds of ordinary, zero, denormal, huge, infinite and NaN inputs to every public function, 7,921 of them inside the domain |
@@ -162,6 +168,7 @@ Each row shows the median of three consecutive runs.
 | Black 76 price | 27.6 | 36.2M |
 | Black 76 price and 5 Greeks | 28.4 | 35.2M |
 | Implied vol (safeguarded Newton) | 139.9 | 7.1M |
+| Implied vol, batch of 100,000 (SIMD) | 86.6 | 11.5M |
 | American option, CRR with 500 steps | 83,931 | 11.9K |
 | American option, Leisen Reimer with 501 steps | 84,032 | 11.9K |
 
@@ -180,6 +187,12 @@ Each row shows the median of three consecutive runs.
 * Implied vol averages 3.8 price evaluations on this batch, about 37 ns each including the
   bracket logic. In an earlier session the Corrado Miller starting guess brought it down from
   384.5 ns and 6.1 evaluations with the older Brenner Subrahmanyam guess
+* The batch implied vol row comes from later runs, in which the scalar solver took 140.6 ns,
+  so the batch is 1.62 times faster. Both need 3.83 price evaluations on average and give the
+  same status and evaluation count on all 100,000 contracts. clang runs the step on two
+  contracts at a time. The setup that runs once per contract keeps the exact standard library
+  `exp` and `log`, so every status decided before the iteration is the scalar solver's. The
+  details are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 * The tree does 125,000 node updates at 500 steps, about 0.67 ns each
 * The Leisen Reimer row comes from later runs, in which CRR with 500 steps took 83,609 ns. The
   two trees share the rollback, so a step costs the same in both. The gain is in accuracy, in

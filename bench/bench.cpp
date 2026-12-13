@@ -119,6 +119,45 @@ struct Columns {
   }
 };
 
+// The same inputs and their prices as implied vol batch columns.
+struct IvColumns {
+  std::vector<optio::OptionType> type;
+  std::vector<double> spot, strike, expiry, rate, dividend, price;
+  std::vector<optio::IvResult> out;
+
+  explicit IvColumns(const std::vector<Input>& inputs) {
+    for (const Input& in : inputs) {
+      type.push_back(in.contract.type);
+      spot.push_back(in.contract.spot);
+      strike.push_back(in.contract.strike);
+      expiry.push_back(in.contract.expiry);
+      rate.push_back(in.contract.rate);
+      dividend.push_back(in.contract.dividend);
+      price.push_back(in.price);
+    }
+    out.resize(inputs.size());
+  }
+  [[nodiscard]] optio::IvBatch view() const {
+    return {type, spot, strike, expiry, rate, dividend, price};
+  }
+};
+
+// Median ns per solve of one implied_vol_batch call over the whole set.
+double iv_batch_ns_per_solve(IvColumns& cols, int reps, double& checksum) {
+  optio::implied_vol_batch(cols.view(), cols.out);  // warm up
+  std::vector<double> samples;
+  for (int r = 0; r < reps; ++r) {
+    const auto start = Clock::now();
+    optio::implied_vol_batch(cols.view(), cols.out);
+    const auto stop = Clock::now();
+    for (const optio::IvResult& v : cols.out) checksum += v.sigma;
+    samples.push_back(std::chrono::duration<double, std::nano>(stop - start).count() /
+                      static_cast<double>(cols.out.size()));
+  }
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
+}
+
 // Median ns per contract of one bs_price_batch call over the whole set.
 double batch_ns_per_contract(Columns& cols, int reps, double& checksum) {
   optio::bs_price_batch(cols.view(), cols.out);  // warm up
@@ -272,6 +311,8 @@ int main(int argc, char** argv) {
     iv_worst = std::max(iv_worst, iv.iterations);
     return iv.sigma;
   });
+  IvColumns iv_cols(inputs);
+  const double t_iv_batch = iv_batch_ns_per_solve(iv_cols, reps, checksum);
   const double t_tree = median_ns_per_call(tree_inputs, reps, checksum, [](const Input& in) {
     return optio::binomial_price(in.contract, in.sigma, 500, optio::Exercise::American);
   });
@@ -336,11 +377,20 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Accuracy check on the same inputs: the solver must recover every sigma.
+  // Accuracy check on the same inputs: both solvers must recover every sigma, and the batch
+  // must agree with the scalar solver on status and evaluation count.
   double worst_iv_error = 0.0;
-  for (const Input& in : inputs) {
-    worst_iv_error = std::max(
-        worst_iv_error, std::fabs(optio::implied_vol(in.contract, in.price).sigma - in.sigma));
+  double worst_batch_error = 0.0;
+  std::size_t batch_mismatches = 0;
+  int batch_evaluations = 0;
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    const Input& in = inputs[i];
+    const optio::IvResult scalar = optio::implied_vol(in.contract, in.price);
+    const optio::IvResult& batch = iv_cols.out[i];
+    worst_iv_error = std::max(worst_iv_error, std::fabs(scalar.sigma - in.sigma));
+    worst_batch_error = std::max(worst_batch_error, std::fabs(batch.sigma - in.sigma));
+    if (batch.status != scalar.status || batch.iterations != scalar.iterations) ++batch_mismatches;
+    batch_evaluations += batch.iterations;
   }
   const double avg_iterations = static_cast<double>(iv_iterations) /
                                 static_cast<double>(n * static_cast<std::size_t>(reps + 1));
@@ -355,6 +405,7 @@ int main(int argc, char** argv) {
   row("Black 76 price", t_b76);
   row("Black 76 price + 5 Greeks", t_b76_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
+  row("implied vol, batch", t_iv_batch);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
   std::printf("| American put/call, Leisen-Reimer 501 steps | %.0f | %.1fK |\n", t_lr, 1e6 / t_lr);
   std::printf(
@@ -428,5 +479,10 @@ int main(int argc, char** argv) {
       "\n%zu contracts, median of %d runs. implied vol: %.2f price evaluations on "
       "average, %d at worst, worst sigma error %.2e. checksum %.6e\n",
       n, reps, avg_iterations, iv_worst, worst_iv_error, checksum);
-  return worst_iv_error < 1e-6 ? 0 : 1;
+  std::printf(
+      "implied vol batch: %.2f price evaluations on average, worst sigma error %.2e, %zu rows "
+      "whose status or evaluation count differs from the scalar solver\n",
+      static_cast<double>(batch_evaluations) / static_cast<double>(n), worst_batch_error,
+      batch_mismatches);
+  return worst_iv_error < 1e-6 && worst_batch_error < 1e-6 ? 0 : 1;
 }

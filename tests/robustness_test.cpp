@@ -189,7 +189,8 @@ void check_black76(const Contract& c, double sigma) {
   CHECK(pg.greeks.rho <= 0.0);
 }
 
-void check_implied_vol(Fuzz& fuzz, const Contract& c) {
+// Returns the target it solved for, so the batch solver can be given the same one.
+double check_implied_vol(Fuzz& fuzz, const Contract& c) {
   // Target: the price at some vol (the solvable case), a bound, or anything at all.
   double target = 0.0;
   switch (fuzz.index(4)) {
@@ -237,6 +238,7 @@ void check_implied_vol(Fuzz& fuzz, const Contract& c) {
   }
   // With the default options the safeguarded iteration always ends within its budget.
   if (!hostile_options) CHECK(iv.status != IvStatus::NoConvergence);
+  return target;
 }
 
 // The Peizer-Pratt inversion, restated from optio/binomial.hpp.
@@ -302,7 +304,7 @@ TEST_SUITE("robustness") {
     Fuzz fuzz(20261129);
     constexpr int kRounds = 60'000;
     std::vector<OptionType> type;
-    std::vector<double> spot, strike, expiry, rate, dividend, sigma;
+    std::vector<double> spot, strike, expiry, rate, dividend, sigma, iv_target;
     std::vector<Contract> contracts;
     int valid_contracts = 0;
 
@@ -321,7 +323,7 @@ TEST_SUITE("robustness") {
       if (is_valid(c)) ++valid_contracts;
       check_closed_form(c, vol);
       check_black76(c, vol);
-      check_implied_vol(fuzz, c);
+      iv_target.push_back(check_implied_vol(fuzz, c));
       check_binomial(fuzz, c, vol);
 
       // Collect every contract for the batch, valid or not.
@@ -348,8 +350,35 @@ TEST_SUITE("robustness") {
             1e-12 * price_scale(contracts[i]));
       ++batch_checked;
     }
+    // The batch implied vol over every row with the default options: the same status as the
+    // scalar solver on every row, never NaN, and the same sigma within the price tolerance plus
+    // the error of the fast price (1e-13 times the payoff scale here), turned into a sigma error
+    // through vega. A spot of 1e18 makes the second term far larger than the first.
+    std::vector<IvResult> ivs(contracts.size());
+    implied_vol_batch({type, spot, strike, expiry, rate, dividend, iv_target}, ivs);
+    int iv_solved = 0;
+    for (std::size_t i = 0; i < ivs.size(); ++i) {
+      const IvResult scalar = implied_vol(contracts[i], iv_target[i]);
+      CAPTURE(i);
+      CAPTURE(contracts[i].spot);
+      CAPTURE(contracts[i].strike);
+      CAPTURE(contracts[i].expiry);
+      CAPTURE(iv_target[i]);
+      CAPTURE(scalar.sigma);
+      REQUIRE(ivs[i].status == scalar.status);
+      CHECK(!std::isnan(ivs[i].sigma));
+      if (scalar.status != IvStatus::Ok) {
+        CHECK(ivs[i].sigma == 0.0);
+        continue;
+      }
+      const double vega = bs_price_and_greeks(contracts[i], scalar.sigma).greeks.vega;
+      const double price_error = 2.5e-10 + 1e-13 * price_scale(contracts[i]);
+      CHECK(std::fabs(ivs[i].sigma - scalar.sigma) <= std::max(1e-11, price_error / vega));
+      ++iv_solved;
+    }
     MESSAGE(kRounds << " rounds, " << valid_contracts << " valid contracts, " << batch_checked
-                    << " batch rows checked against the scalar price");
+                    << " batch rows checked against the scalar price, " << iv_solved
+                    << " implied vols solved by both solvers");
     CHECK(valid_contracts > kRounds / 20);
   }
 

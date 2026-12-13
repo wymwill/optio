@@ -11,6 +11,8 @@
 //   * The starting guess is the Corrado Miller (1996) approximation, so most solves need 3 or 4
 //     price evaluations. `iterations` counts every one of them.
 
+#include <span>
+
 #include "optio/types.hpp"
 
 namespace optio {
@@ -41,6 +43,41 @@ struct IvOptions {
 /// Never crashes and never returns NaN, for any input. sigma is 0 unless status is Ok.
 [[nodiscard]] IvResult implied_vol(const Contract& c, double market_price,
                                    const IvOptions& options = {}) noexcept;
+
+/// Views over the inputs of implied_vol_batch, one span per field. Every span must have the same
+/// length as the output.
+struct IvBatch {
+  std::span<const OptionType> type;
+  std::span<const double> spot;
+  std::span<const double> strike;
+  std::span<const double> expiry;
+  std::span<const double> rate;
+  std::span<const double> dividend;
+  std::span<const double> price;  ///< the market price to invert
+};
+
+/// out[i] = implied_vol(contract i, price[i], options), solved many at a time.
+///
+/// Same algorithm, bracket, starting guess, stopping rules and statuses as implied_vol. The
+/// contracts are taken in blocks, and the safeguarded Newton step runs on every unfinished
+/// contract of a block in lockstep. Each step is one branch free pass over the block in which
+/// per lane masks choose between Newton and bisection and mark the lanes that have converged,
+/// so the compiler can vectorize it. After each step the unfinished lanes are packed to the
+/// front of the block, so a lane that needs 16 evaluations does not make its neighbours run 16.
+///
+/// Inside the step the price and vega come from the fast exp and N in fast_math.hpp, which agree
+/// with the scalar price to about 1e-14 times spot. Everything the scalar solver computes once
+/// per contract (validation, bounds, discount factors, ln(S/K), the starting guess) uses the
+/// same standard library calls as the scalar solver, so every status decided before the
+/// iteration is identical. After it, sigma agrees with the scalar result to within the price
+/// tolerance plus that 1e-14 times spot, divided by vega. On the benchmark set and the test grid
+/// the status and the evaluation count equal the scalar solver's on every row
+/// (tests/implied_vol_batch_test.cpp and optio_bench check it).
+///
+/// Any input is allowed, as for implied_vol: an invalid row gets InvalidInput, never NaN.
+/// Precondition: every span has out.size() elements. No allocation.
+void implied_vol_batch(const IvBatch& in, std::span<IvResult> out,
+                       const IvOptions& options = {}) noexcept;
 
 [[nodiscard]] const char* to_string(IvStatus status) noexcept;
 
