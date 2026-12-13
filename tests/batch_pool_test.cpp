@@ -37,9 +37,12 @@ struct Columns {
   }
 };
 
-// Bit for bit equality, so even the sign of a zero must match.
+// Bit for bit equality, so even the sign of a zero must match. An empty vector may hand out a
+// null data(), and memcmp with a null pointer is undefined even for a length of 0 (glibc
+// declares both pointers nonnull, so UBSan with GCC reports it), hence the empty case first.
 bool same_bits(std::span<const double> a, std::span<const double> b) {
-  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+  if (a.size() != b.size()) return false;
+  return a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
 }
 
 }  // namespace
