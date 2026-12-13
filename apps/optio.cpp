@@ -3,9 +3,12 @@
 //   optio --type call --spot 100 --strike 105 --expiry 0.5 --rate 0.04 --div 0.01 --vol 0.25
 //   optio --type put  --spot 100 --strike 95  --expiry 0.25 --rate 0.04 --market 2.10
 //   optio ... --vol 0.3 --american 1000
+//   optio --model black76 --type call --forward 80 --strike 85 --expiry 0.5 --rate 0.03 --vol 0.35
 //
-// --vol prints the Black-Scholes price and Greeks. --market solves for implied volatility and
-// then prints the Greeks at that vol. --american N adds a CRR binomial price with N steps.
+// --vol prints the price and Greeks. --market solves for implied volatility and then prints
+// the Greeks at that vol. --american N adds a CRR binomial price with N steps. The default
+// model is Black-Scholes on a spot price. --model black76 prices an option on a futures price
+// given by --forward, and its rho holds the forward fixed.
 
 #include <cmath>
 #include <cstdio>
@@ -15,6 +18,7 @@
 #include <string_view>
 
 #include "optio/binomial.hpp"
+#include "optio/black76.hpp"
 #include "optio/black_scholes.hpp"
 #include "optio/implied_vol.hpp"
 
@@ -22,8 +26,10 @@ namespace {
 
 int usage() {
   std::fputs(
-      "usage: optio --type call|put --spot S --strike K --expiry T [--rate r] [--div q]\n"
-      "             (--vol sigma | --market price) [--american steps]\n"
+      "usage: optio [--model bs] --type call|put --spot S --strike K --expiry T [--rate r]\n"
+      "             [--div q] (--vol sigma | --market price) [--american steps]\n"
+      "       optio --model black76 --type call|put --forward F --strike K --expiry T\n"
+      "             [--rate r] (--vol sigma | --market price) [--american steps]\n"
       "  T in years, r/q/sigma as decimals (0.05 = 5%)\n",
       stderr);
   return 2;
@@ -42,7 +48,10 @@ int main(int argc, char** argv) {
   std::optional<double> vol;
   std::optional<double> market;
   int american_steps = 0;
+  bool black76 = false;
   bool have_spot = false;
+  bool have_forward = false;
+  bool have_div = false;
   bool have_strike = false;
   bool have_expiry = false;
 
@@ -61,6 +70,16 @@ int main(int argc, char** argv) {
       }
       continue;
     }
+    if (arg == "--model") {
+      if (std::strcmp(value, "bs") == 0) {
+        black76 = false;
+      } else if (std::strcmp(value, "black76") == 0) {
+        black76 = true;
+      } else {
+        return usage();
+      }
+      continue;
+    }
     if (arg == "--american") {
       char* end = nullptr;
       const long steps = std::strtol(value, &end, 10);
@@ -74,6 +93,9 @@ int main(int argc, char** argv) {
     if (arg == "--spot") {
       c.spot = x;
       have_spot = true;
+    } else if (arg == "--forward") {
+      c.spot = x;
+      have_forward = true;
     } else if (arg == "--strike") {
       c.strike = x;
       have_strike = true;
@@ -84,6 +106,7 @@ int main(int argc, char** argv) {
       c.rate = x;
     } else if (arg == "--div") {
       c.dividend = x;
+      have_div = true;
     } else if (arg == "--vol") {
       vol = x;
     } else if (arg == "--market") {
@@ -92,10 +115,16 @@ int main(int argc, char** argv) {
       return usage();
     }
   }
-  if (!have_spot || !have_strike || !have_expiry || vol.has_value() == market.has_value() ||
-      !optio::is_valid(c)) {
+  // Black 76 takes a forward and no dividend yield, Black-Scholes a spot and no forward.
+  const bool have_underlying =
+      black76 ? have_forward && !have_spot && !have_div : have_spot && !have_forward;
+  if (!have_underlying || !have_strike || !have_expiry || vol.has_value() == market.has_value()) {
     return usage();
   }
+  const optio::FuturesContract futures{c.type, c.spot, c.strike, c.expiry, c.rate};
+  // Black 76 is Black-Scholes on this contract, so implied vol and the tree reuse it.
+  if (black76) c = optio::as_black_scholes(futures);
+  if (!optio::is_valid(c)) return usage();
 
   if (market) {
     const optio::IvResult iv = optio::implied_vol(c, *market);
@@ -109,7 +138,8 @@ int main(int argc, char** argv) {
   }
   if (!(std::isfinite(*vol) && *vol >= 0.0)) return usage();
 
-  const optio::PriceAndGreeks pg = optio::bs_price_and_greeks(c, *vol);
+  const optio::PriceAndGreeks pg =
+      black76 ? optio::b76_price_and_greeks(futures, *vol) : optio::bs_price_and_greeks(c, *vol);
   std::printf("european     %.6f\n", pg.price);
   std::printf("delta        %.6f\n", pg.greeks.delta);
   std::printf("gamma        %.6f\n", pg.greeks.gamma);

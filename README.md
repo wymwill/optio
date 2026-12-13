@@ -4,8 +4,9 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
-Greeks in about 42 ns, prices arrays of contracts with SIMD in about 23 ns each, solves for implied volatility with a solver that cannot diverge, and
-prices American early exercise with a binomial tree. Every formula is checked against textbook
+Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
+of contracts with SIMD in about 15 ns each, solves for implied volatility with a solver that
+cannot diverge, and prices American early exercise with a binomial tree. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
 
@@ -13,6 +14,9 @@ reproduced by one command.
 
 * **Closed form for European options.** d1, d2, N(d1), N(d2) and n(d1) are computed once and
   shared by the price and all five Greeks
+* **Black 76 for options on futures.** It is Black Scholes with the forward as spot and a
+  dividend yield equal to the rate, so it reuses that code and only rho is computed apart,
+  because in Black 76 the forward stays fixed when the rate moves
 * **A batch API built for SIMD.** One array per field, no branches in the loop, and its own
   `exp`, `log` and normal CDF written as plain arithmetic, so the compiler vectorizes the
   whole loop. It matches the scalar price to within `1e-14` times spot
@@ -55,6 +59,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Put call parity | Holds to `1e-10` | 480 call and put pairs, in and out of the money, 1 week to 3 years, negative rates, dividends |
 | Batch pricing | Equals the scalar price | 972 contracts within `1e-14` times spot, and fast `exp`, `log` and N checked against the standard library |
 | Greeks | Equal the true derivatives | Every closed form Greek against central finite differences on 960 contracts |
+| Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
 | American exercise | American at least European, at least intrinsic | Binomial tree on the grid, and an American call without dividends equals the European one |
 | Robustness | No NaN, crash or undefined behavior on hostile inputs | 60,000 seeded random rounds of ordinary, zero, denormal, huge, infinite and NaN inputs to every public function, 7,921 of them inside the domain |
@@ -95,6 +100,22 @@ rho          -19.472191  (-0.194722 per 1%)
 american     5.420308  (CRR with 1000 steps, early exercise premium 0.083488)
 ```
 
+Price a call on a futures price with Black 76. `--forward` replaces `--spot`, there is no
+dividend yield, and rho holds the forward fixed. `--market` and `--american` work here too.
+
+```bash
+./build/release/optio --model black76 --type call --forward 80 --strike 85 --expiry 0.5 \
+                      --rate 0.03 --vol 0.35
+```
+```
+european     5.778640
+delta        0.445034
+gamma        0.019704
+vega         22.068864  (0.220689 per vol point)
+theta        -7.550743  (-0.020687 per day)
+rho          -2.889320  (-0.028893 per 1%)
+```
+
 Solve for implied vol from a market price.
 
 ```bash
@@ -109,26 +130,34 @@ implied vol  0.237206  (23.7206%, 3 iterations)
 Measured with `make bench` on 100,000 random contracts (strikes 70 to 130, 2.5 weeks to 2
 years, vol 10% to 80%). Each figure is the median of 11 timed passes after a warm up, built
 in Release with `-O3 -mcpu=native` on an Apple M5 Pro with Apple clang 21, on battery power.
-Each row shows the median of three consecutive runs, which agreed within 3%.
+Each row shows the median of three consecutive runs.
 
 | Operation | ns per call | Calls per second |
 |---|---:|---:|
-| Black Scholes price | 40.9 | 24.4M |
-| Black Scholes price, batch of 100,000 (SIMD) | 22.5 | 44.4M |
-| Price and 5 Greeks | 41.6 | 24.0M |
-| Implied vol (safeguarded Newton) | 213.5 | 4.7M |
-| American option, CRR with 500 steps | 128,607 | 7.8K |
+| Black Scholes price | 27.2 | 36.8M |
+| Black Scholes price, batch of 100,000 (SIMD) | 14.6 | 68.3M |
+| Price and 5 Greeks | 27.5 | 36.4M |
+| Black 76 price | 27.6 | 36.2M |
+| Black 76 price and 5 Greeks | 28.4 | 35.2M |
+| Implied vol (safeguarded Newton) | 139.9 | 7.1M |
+| American option, CRR with 500 steps | 83,931 | 11.9K |
 
+* These times are about a third lower than the table for v1.1.0, with no change to that code.
+  The v1.1.0 commit rebuilt and run alternately with this one in the same session gave the
+  same times row for row, so the difference is the state of the machine, not the code
 * Price alone and price with Greeks cost the same. They are one function, and the cost is in
   the transcendental calls (`exp`, `log`, `erfc`), not the extra multiplications
-* The batch is 1.82 times faster than one call at a time. Removing the branches on call or
-  put saved 13% (43.0 to 37.4 ns). Replacing the library calls to `exp`, `log` and `erfc`,
-  which block vectorization, with inline versions let clang emit NEON code two contracts at a
-  time, which took it to 22.5 ns
-* Implied vol averages 3.8 price evaluations on this batch, about 56 ns each including the
-  bracket logic. The Corrado Miller starting guess brought it down from 384.5 ns and 6.1
-  evaluations with the older Brenner Subrahmanyam guess
-* The tree does 125,000 node updates at 500 steps, about 1.03 ns each
+* Black 76 costs 0.4 ns more than Black Scholes for the price and 0.9 ns more with Greeks. It
+  runs the same code on the equivalent contract, which computes the discount factor twice, and
+  then recomputes rho
+* The batch is 1.86 times faster than one call at a time. Removing the branches on call or
+  put saved 13% (43.0 to 37.4 ns in an earlier session). Replacing the library calls to `exp`,
+  `log` and `erfc`, which block vectorization, with inline versions let clang emit NEON code
+  two contracts at a time
+* Implied vol averages 3.8 price evaluations on this batch, about 37 ns each including the
+  bracket logic. In an earlier session the Corrado Miller starting guess brought it down from
+  384.5 ns and 6.1 evaluations with the older Brenner Subrahmanyam guess
+* The tree does 125,000 node updates at 500 steps, about 0.67 ns each
 * The input domain checks and the overflow safe formulas cost nothing measurable. In seven
   paired runs of the old and new code the median time ratio was between 0.90 and 0.98 for
   every row, inside the run to run noise. The comparison is in
@@ -142,13 +171,13 @@ the mean. These samples include the clock read, and the clock on Apple silicon t
 
 | Operation | p50 ns | p99 ns | p99.9 ns |
 |---|---:|---:|---:|
-| Black Scholes price | 42 | 84 | 84 |
-| Price and 5 Greeks | 42 | 84 | 84 |
-| Implied vol | 208 | 542 | 834 |
+| Black Scholes price | 41 | 42 | 84 |
+| Price and 5 Greeks | 41 | 42 | 84 |
+| Implied vol | 125 | 375 | 542 |
 
 * The tail of implied vol comes from contracts far from the money, where Newton steps leave
   the bracket and the solver bisects
-* The single worst call in each run lands between about 3 and 21 microseconds. That is the
+* The single worst call in each run lands between about 0.2 and 17 microseconds. That is the
   operating system interrupting the thread, not the code, and it moves from run to run
 
 The method and its caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
@@ -177,7 +206,7 @@ table above, which takes the median of three runs.
 ## Layout
 
 ```
-include/optio/   types, normal, fast_math, black_scholes, batch, implied_vol, binomial
+include/optio/   types, normal, fast_math, black_scholes, black76, batch, implied_vol, binomial
 src/             implementations
 apps/            optio command line pricer
 bench/           optio_bench throughput benchmark

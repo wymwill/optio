@@ -40,7 +40,8 @@ if(OPTIO_NATIVE)
   endif()
 endif()
 
-add_library(optio src/black_scholes.cpp src/implied_vol.cpp src/binomial.cpp src/batch.cpp)
+add_library(optio src/black_scholes.cpp src/black76.cpp src/implied_vol.cpp src/binomial.cpp
+                  src/batch.cpp)
 target_include_directories(optio PUBLIC include)
 target_link_libraries(optio PUBLIC optio_options)
 
@@ -63,7 +64,7 @@ if(OPTIO_BUILD_TESTS)
   add_executable(optio_tests
     tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp
     tests/binomial_test.cpp tests/batch_test.cpp tests/fast_math_test.cpp
-    tests/robustness_test.cpp)
+    tests/robustness_test.cpp tests/black76_test.cpp)
   target_link_libraries(optio_tests PRIVATE optio doctest::doctest)
   add_test(NAME optio_tests COMMAND optio_tests)
 endif()

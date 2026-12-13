@@ -30,6 +30,30 @@ The finite difference bump for spot scales with sigma times the square root of T
 a typical move. A fixed bump is too coarse for short dated, low vol options, whose gamma is
 concentrated in a narrow range of spot.
 
+## Black 76
+
+`tests/black76_test.cpp`. The grid below is the shared grid with its spot of 100 taken as the
+forward and one copy of each contract, since Black 76 has no dividend yield, which leaves 480
+contracts.
+
+| Check | Tolerance |
+|---|---|
+| Reference values (F = K = 100, T = 1, r = 5%, vol = 20%) for price and all five Greeks | `1e-12` relative |
+| Haug, Black 76 example (F = K = 19, T = 0.75, r = 10%, vol = 28%, call and put 1.7011) | four decimals |
+| Hull, put on a futures price (F = K = 20, T = 4 months, r = 9%, vol = 25%, put 1.12) | to the cent |
+| Price against the textbook formula written out in the test | `1e-12` relative |
+| Put call parity `C - P = e^{-rT} (F - K)` on 240 pairs | `1e-10` times the forward |
+| Bounds equal `e^{-rT}` times the payoff and the forward or strike, and the price lies inside them | `1e-12` |
+| Delta, gamma, vega, theta and rho against central finite differences, with F held fixed | `1e-5` to `1e-3` |
+| Rho equals minus T times the price | `1e-15` relative |
+| Price, delta, gamma, vega and theta equal Black Scholes on the equivalent contract | exact |
+| Implied vol of the equivalent contract recovers the Black 76 vol | `1e-10` |
+| T = 0 returns the payoff and sigma = 0 the discounted forward payoff with deterministic Greeks | exact |
+| `is_valid` accepts and rejects as the Black Scholes domain does | exact |
+
+The reference values for the first row and the two published examples were also computed
+independently in Python from the same formula.
+
 ## Batch pricing
 
 `tests/batch_test.cpp`
@@ -98,6 +122,7 @@ NaN), a random magnitude anywhere in the double range, or a raw random bit patte
 |---|---|
 | `is_valid` against its documented rule | equal on all 60,000 contracts |
 | `bs_bounds`, `bs_price` and `bs_price_and_greeks` inside the domain, any finite sigma | no NaN, price within the bounds to `1e-12` times the payoff scale, delta within `e^{-qT}`, vega and rho finite |
+| `is_valid`, `b76_bounds`, `b76_price` and `b76_price_and_greeks` on the same fields as a futures contract | `is_valid` follows the documented rule, and inside the domain no NaN, price within the bounds, rho finite and at most 0 |
 | `implied_vol` with any contract, target and options | a valid status, never NaN, `InvalidInput` for anything outside the domain, never `NoConvergence` with the default options |
 | `binomial_price` with step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
 | `bs_price_batch` on all rows, valid or not | no crash or sanitizer report, valid rows equal the scalar price to `1e-12` times the payoff scale |

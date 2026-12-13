@@ -23,6 +23,7 @@
 
 #include "optio/batch.hpp"
 #include "optio/binomial.hpp"
+#include "optio/black76.hpp"
 #include "optio/black_scholes.hpp"
 #include "optio/implied_vol.hpp"
 
@@ -42,6 +43,7 @@ struct Rng {
 
 struct Input {
   optio::Contract contract;
+  optio::FuturesContract futures;  // the same option on the forward S e^{(r - q) T}
   double sigma;
   double price;  // BS price at sigma, the target for implied vol
 };
@@ -59,6 +61,9 @@ std::vector<Input> make_inputs(std::size_t n) {
     in.contract.rate = rng.uniform(0.0, 0.06);
     in.contract.dividend = rng.uniform(0.0, 0.03);
     in.sigma = rng.uniform(0.1, 0.8);
+    const optio::Contract& c = in.contract;
+    in.futures = {c.type, c.spot * std::exp((c.rate - c.dividend) * c.expiry), c.strike, c.expiry,
+                  c.rate};
     in.price = optio::bs_price(in.contract, in.sigma);
     const optio::PriceBounds b = optio::bs_bounds(in.contract);
     if (in.price - b.lower > 1e-6 && b.upper - in.price > 1e-6) out.push_back(in);
@@ -194,6 +199,14 @@ int main(int argc, char** argv) {
     return pg.price + pg.greeks.delta + pg.greeks.gamma + pg.greeks.vega + pg.greeks.theta +
            pg.greeks.rho;
   });
+  const double t_b76 = median_ns_per_call(inputs, reps, checksum, [](const Input& in) {
+    return optio::b76_price(in.futures, in.sigma);
+  });
+  const double t_b76_greeks = median_ns_per_call(inputs, reps, checksum, [](const Input& in) {
+    const auto pg = optio::b76_price_and_greeks(in.futures, in.sigma);
+    return pg.price + pg.greeks.delta + pg.greeks.gamma + pg.greeks.vega + pg.greeks.theta +
+           pg.greeks.rho;
+  });
   const double t_iv = median_ns_per_call(inputs, reps, checksum, [&](const Input& in) {
     const auto iv = optio::implied_vol(in.contract, in.price);
     iv_iterations += iv.iterations;
@@ -232,6 +245,8 @@ int main(int argc, char** argv) {
   row("Black-Scholes price", t_price);
   row("Black-Scholes price, batch", t_batch);
   row("price + 5 Greeks", t_greeks);
+  row("Black 76 price", t_b76);
+  row("Black 76 price + 5 Greeks", t_b76_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
   std::printf("\n| latency per call (ns) | p50 | p99 | p99.9 | max |\n|---|---:|---:|---:|---:|\n");

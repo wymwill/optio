@@ -15,6 +15,7 @@
 
 #include "optio/batch.hpp"
 #include "optio/binomial.hpp"
+#include "optio/black76.hpp"
 #include "optio/black_scholes.hpp"
 #include "optio/fast_math.hpp"
 #include "optio/implied_vol.hpp"
@@ -165,6 +166,28 @@ void check_closed_form(const Contract& c, double sigma) {
   CHECK(std::isfinite(g.rho));
 }
 
+// Black 76 on a futures contract built from the same fields: spot becomes the forward.
+void check_black76(const Contract& c, double sigma) {
+  const FuturesContract f{c.type, c.spot, c.strike, c.expiry, c.rate};
+  CHECK(is_valid(f) == documented_valid(as_black_scholes(f)));
+  const PriceAndGreeks pg = b76_price_and_greeks(f, sigma);
+  const double price = b76_price(f, sigma);
+  if (!is_valid(f) || !valid_sigma(sigma)) return;  // precondition violated: no crash is enough
+
+  const PriceBounds b = b76_bounds(f);
+  REQUIRE(std::isfinite(pg.price));
+  CHECK(price == pg.price);
+  const double tol = 1e-12 * price_scale(as_black_scholes(f));
+  CHECK(pg.price >= b.lower - tol);
+  CHECK(pg.price <= b.upper + tol);
+  CHECK(std::isfinite(pg.greeks.delta));
+  CHECK(!std::isnan(pg.greeks.gamma));
+  CHECK(std::isfinite(pg.greeks.vega));
+  CHECK(!std::isnan(pg.greeks.theta));
+  CHECK(std::isfinite(pg.greeks.rho));
+  CHECK(pg.greeks.rho <= 0.0);
+}
+
 void check_implied_vol(Fuzz& fuzz, const Contract& c) {
   // Target: the price at some vol (the solvable case), a bound, or anything at all.
   double target = 0.0;
@@ -265,6 +288,7 @@ TEST_SUITE("robustness") {
       CHECK(is_valid(c) == documented_valid(c));
       if (is_valid(c)) ++valid_contracts;
       check_closed_form(c, vol);
+      check_black76(c, vol);
       check_implied_vol(fuzz, c);
       check_binomial(fuzz, c, vol);
 

@@ -10,6 +10,7 @@ state, no allocation outside the binomial tree and no I/O inside the library.
 | Contract types | `optio/types.hpp` | `Contract` (type, S, K, T, r, q), the input domain and its validation |
 | Normal distribution | `optio/normal.hpp` | `norm_pdf` and `norm_cdf`, using `erfc` for tail precision |
 | Black Scholes Merton | `optio/black_scholes.hpp` | European price, five Greeks and no arbitrage bounds |
+| Black 76 | `optio/black76.hpp` | `FuturesContract`, price, five Greeks and bounds for options on futures |
 | Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
 | Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure |
@@ -24,12 +25,15 @@ state, no allocation outside the binomial tree and no I/O inside the library.
    |                                                              |
    |   implied_vol ---------> black_scholes <-------- binomial    |
    |   (root finding)         (closed form)        (cross check)  |
+   |                                ^                             |
+   |                             black76                          |
+   |                         (options on futures)                 |
    |          \                    |                    /         |
    |           +------------> normal, types <----------+          |
    +--------------------------------------------------------------+
 ```
 
-Dependencies only point down. `implied_vol` calls `black_scholes`, and every module uses
+Dependencies only point down. `implied_vol` and `black76` call `black_scholes`, and every module uses
 `types` and `normal`. The binomial tree is deliberately independent of the closed form, so
 comparing the two is a real test and not a tautology.
 
@@ -38,6 +42,16 @@ comparing the two is a real test and not a tautology.
 **Price and Greeks.** `bs_price_and_greeks` discounts spot and strike once, computes d1 and
 d2, evaluates N(d1), N(d2) and n(d1) once and derives all six outputs from them. `bs_price`
 is the same call returning only the price, so the two can never disagree.
+
+**Black 76.** An option on a futures price F is a Black Scholes option with spot F and a
+dividend yield equal to the rate, because then `S e^{-qT}` is `F e^{-rT}` and the drift `r - q`
+is exactly zero. `as_black_scholes` builds that contract and `b76_price_and_greeks` prices it
+with `bs_price_and_greeks`, so price, delta, gamma, vega and theta come from the same code and
+cannot disagree with the Black Scholes path. Rho is the one exception. Black Scholes rho moves
+the rate with the dividend yield held fixed, while Black 76 holds the forward fixed, so only
+the discount factor moves and rho is `-T V`. The same equivalent contract gives the Black 76
+implied vol through `implied_vol` and an American option on the futures price through
+`binomial_price`, whose tree then has zero drift.
 
 **Batch pricing.** `bs_price_batch` takes one span per field and writes one price per
 contract. Calls and puts share one formula through a sign w, and the degenerate cases are

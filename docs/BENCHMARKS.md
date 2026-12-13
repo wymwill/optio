@@ -79,6 +79,36 @@ Latency per call was 42, 84 and 84 ns (p50, p99, p99.9) for the price both times
 834 ns after for implied vol. The checksum, 3.83 evaluations on average and 16 at worst are
 identical, so every difference is run to run noise. The README table now shows the after runs.
 
+## Before and after Black 76
+
+Black 76 adds two rows to the throughput table, the price and the price with Greeks, timed on
+the same 100,000 contracts written as options on the forward `S e^{(r - q) T}`, so every
+Black 76 price equals the Black Scholes price of the same row.
+
+The before runs taken nine days earlier measured 40.9 ns for the price, 22.4 for the batch,
+41.2 for the Greeks, 212.2 for implied vol and 127,413 for the tree. Every row came out about a
+third faster after the change, including code it does not touch, so those runs do not compare.
+The commit before the change was rebuilt in a separate worktree, and the old and new binaries
+ran alternately three times each in the same session. Median of the three.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 27.3 | 27.2 |
+| Black Scholes price, batch | 14.7 | 14.6 |
+| Price and 5 Greeks | 27.1 | 27.5 |
+| Black 76 price | | 27.6 |
+| Black 76 price and 5 Greeks | | 28.4 |
+| Implied vol | 139.5 | 139.9 |
+| American option, CRR with 500 steps | 83,903 | 83,931 |
+
+Latency per call was 41, 42 and 84 ns (p50, p99, p99.9) for the price in both, 41, 42 and 83
+before against 41, 42 and 84 after for price and Greeks, and 125, 375 and 542 ns for implied vol
+in both. Implied vol needs 3.83 evaluations on average and 16 at worst in both. The checksum
+changed only because it now also sums the Black 76 rows. Black 76 costs 0.4 ns more than
+Black Scholes for the price and 0.9 ns more with Greeks, because it computes the same discount
+factor twice and then recomputes rho. The README table and the latency chart now show the
+after runs.
+
 ## Charts
 
 `make plots` redraws the three README charts. The price, delta and gamma charts are
