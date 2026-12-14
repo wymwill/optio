@@ -364,6 +364,28 @@ sigmas. The README table for the other rows still shows the Black 76 runs.
 deterministic, since each point is one call to the `optio` CLI. The latency chart is one
 `optio_bench` run, so its tail bars move between runs like the table does.
 
+## Before and after the QuantLib cross check
+
+The QuantLib cross check adds a test, a data file and a Python tool and changes no library or
+benchmark code. Three runs of `./build/release/optio_bench` before and after, median of the
+three, on battery power with the machine throttled, so every row is about twice the README
+table. The README table was not replaced by these runs.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 54.4 | 54.9 |
+| Black Scholes price, batch | 30.1 | 29.9 |
+| Price and 5 Greeks | 56.0 | 55.8 |
+| Implied vol | 270.1 | 276.8 |
+| Implied vol, batch | 180.2 | 184.3 |
+| American option, CRR with 500 steps | 153,403 | 151,730 |
+| American option, Leisen Reimer with 501 steps | 155,485 | 153,056 |
+
+The fastest after run was much quicker on implied vol and the trees (217.7 ns and 93,556 ns),
+which shows how far the machine state moved between runs. The batch implied vol needs 3.83
+evaluations on average and differs from the scalar solver on no row in every run, so every
+difference is run to run noise.
+
 ## Caveats
 
 * Laptop numbers move by about 10 to 20 percent between runs because of frequency scaling and

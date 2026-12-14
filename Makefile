@@ -1,5 +1,5 @@
 # Thin wrapper over the CMake presets so the common tasks are one word.
-.PHONY: build release test bench plots sanitize format clean
+.PHONY: build release test bench plots quantlib sanitize format clean
 
 build:
 	cmake --preset release
@@ -15,6 +15,9 @@ bench: build
 
 plots: build
 	python3 tools/plot.py
+
+quantlib: build
+	./build/release/optio_tests -ts=quantlib
 
 sanitize:
 	cmake --preset debug

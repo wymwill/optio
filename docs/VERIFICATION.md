@@ -153,6 +153,44 @@ could stop one step apart. On these rows none does.
 | A low vol and high drift that break CRR (p at least 1) | Leisen Reimer still prices it, within `1e-3` of Black Scholes |
 | Leisen Reimer with \|d2\| far beyond 6 sqrt(steps), a negative vol or a step count out of range | return NaN |
 
+## QuantLib cross check
+
+`tests/quantlib_test.cpp` against `tests/data/quantlib_reference.csv`
+
+The reference file is written by `tools/quantlib_check.py` with the QuantLib Python package
+(version 1.44) and committed, so the test runs without QuantLib. It holds the 960 grid
+contracts in grid order and three QuantLib prices for each. The European price comes from
+`AnalyticEuropeanEngine`. The American price comes from `BinomialVanillaEngine` with the
+Leisen Reimer tree at 401 steps and at 4001 steps.
+
+| Check | Result |
+|---|---|
+| The file holds the grid of `tests/grid.hpp`, in order | every field equal exactly |
+| `bs_price` against the QuantLib closed form on all 960 contracts | within `1e-12` times spot, largest difference `6.4e-14` |
+| American Leisen Reimer at 401 steps against the QuantLib tree with the same steps | within `1e-10` times spot, largest difference `1.7e-9` |
+| American Leisen Reimer at 401 steps against the QuantLib tree with 4001 steps | within `2e-4` times spot, largest difference `0.018` |
+
+The 401 step comparison is the same tree built by two independent programs, so the only
+difference left is rounding, which adds up over 401 steps of rollback. The 4001 step
+comparison measures how far 401 steps are from the converged American price. Its largest
+difference is the put with strike 150, three years, rate 5%, dividend 3% and vol 150%, a
+price of about 115, so the error is about `1.6e-4` of the price. The median over the grid is
+`2.9e-6`.
+
+QuantLib counts time between dates, so it cannot hold an expiry of 0.02 years directly. The
+script prices the equivalent contract with an expiry of exactly one year (365 days under
+Actual/365 Fixed), rate `r T`, dividend yield `q T` and vol `sigma sqrt(T)`. With constant
+parameters the European and American prices depend on r, q and sigma only through `r T`,
+`q T` and `sigma^2 T`, so the price is unchanged, and the tree is unchanged too, because its
+moves, probability and discount per step depend only on the same products.
+
+`make quantlib` runs the test in Release and prints the three largest differences. To rebuild
+the reference file, which takes about three minutes, run this from the repository root.
+
+```bash
+python3 -m pip install --user QuantLib && python3 tools/quantlib_check.py
+```
+
 ## Robustness
 
 `tests/robustness_test.cpp`

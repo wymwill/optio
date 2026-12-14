@@ -76,10 +76,36 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Batch implied vol | Matches the scalar solver | 6,724 grid rows at, inside and beyond the bounds, the same status on every row and the same evaluation count, 2,330 solved with sigma within the stopping tolerance, plus 60,000 random rows |
 | American exercise | American at least European, at least intrinsic | Both binomial trees on the grid, and an American call without dividends equals the European one |
 | Leisen Reimer tree | Converges like 1 over steps squared | Error falls by more than 3.5 each time the steps double, and it is within `1e-4` of Black Scholes on all 960 grid contracts at 501 steps |
+| QuantLib | Agrees with an independent library | All 960 grid contracts against QuantLib 1.44, European within `6.4e-14` and the American Leisen Reimer tree within `1.7e-9` of QuantLib's tree at the same steps |
 | Robustness | No NaN, crash or undefined behavior on hostile inputs | 60,000 seeded random rounds of ordinary, zero, denormal, huge, infinite and NaN inputs to every public function, 7,921 of them inside the domain |
 | Safety | No memory errors or undefined behavior | Full suite under AddressSanitizer and UndefinedBehaviorSanitizer in CI |
 
 Every test and its tolerance is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+## Cross check against QuantLib
+
+[tools/quantlib_check.py](tools/quantlib_check.py) prices the 960 contract test grid with the
+QuantLib Python package and writes
+[tests/data/quantlib_reference.csv](tests/data/quantlib_reference.csv), which is committed.
+`tests/quantlib_test.cpp` compares Optio with every row on every test run. `make quantlib`
+prints the largest differences.
+
+| Comparison | Largest difference | Tolerance in the test |
+|---|---:|---:|
+| European, `bs_price` against QuantLib's closed form | `6.4e-14` | `1e-12` times spot |
+| American, Leisen Reimer 401 steps against QuantLib's Leisen Reimer 401 steps | `1.7e-9` | `1e-10` times spot |
+| American, Leisen Reimer 401 steps against QuantLib's Leisen Reimer 4001 steps | `0.018` | `2e-4` times spot |
+
+* Spot is 100 throughout, and prices on the grid reach about 132
+* The first two rows are the same formula and the same tree written by two independent
+  programs, so what remains is rounding
+* The last row is the tree error of 401 steps against a ten times finer tree. Its worst case is
+  a three year put with strike 150 at 150% vol, a price of about 115, and the median over the
+  grid is `2.9e-6`
+* QuantLib measures time in whole days, so the script prices an equivalent one year contract
+  with the rate, dividend and variance scaled by the expiry. The price depends only on those
+  products, so it is the same. The details are in
+  [docs/VERIFICATION.md](docs/VERIFICATION.md)
 
 ## Quick start
 
@@ -90,11 +116,13 @@ make test        # Release build and tests
 make sanitize    # Debug build and tests under ASan and UBSan
 make bench       # the throughput table below
 make plots       # redraw the charts below into docs/images
+make quantlib    # the differences against QuantLib
 ```
 
 Optio needs CMake 3.25 or newer and a C++20 compiler. CI tests Apple clang and GCC. doctest is
 fetched at configure time and there are no other dependencies. `make plots` also needs Python 3
-with matplotlib and numpy.
+with matplotlib and numpy. Rebuilding the QuantLib reference file needs the QuantLib Python
+package, and the tests do not.
 
 ## Command line pricer
 
@@ -315,7 +343,8 @@ src/             implementations
 apps/            optio command line pricer
 bench/           optio_bench throughput benchmark
 tools/           plot.py, draws the README charts from the CLI and the benchmark
-tests/           unit and property tests, shared contract grid
+                 quantlib_check.py, writes the QuantLib reference prices
+tests/           unit and property tests, shared contract grid, data/ for the QuantLib prices
 docs/            architecture, verification, benchmarks, images/ for the charts
 ```
 
