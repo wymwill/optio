@@ -25,7 +25,14 @@
 #include <initializer_list>
 #include <span>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include "optio/batch.hpp"
 #include "optio/batch_pool.hpp"
@@ -275,6 +282,123 @@ ClockInfo measure_clock(std::size_t n) {
   return {percentiles(ns).p50, resolution};
 }
 
+// Data cache sizes in bytes, 0 where the system does not report one. On Apple silicon these
+// are the fastest cores (perflevel0), which the single thread run lands on, and the system
+// level cache is not reported, so there is no L3.
+struct CacheSizes {
+  std::size_t l1, l2, l3;
+};
+
+#if defined(__APPLE__)
+std::size_t sysctl_size(const char* name) {
+  std::uint64_t value = 0;
+  std::size_t len = sizeof(value);
+  if (sysctlbyname(name, &value, &len, nullptr, 0) != 0) return 0;
+  return static_cast<std::size_t>(value);
+}
+#endif
+
+CacheSizes cache_sizes() {
+#if defined(__APPLE__)
+  const auto first = [](const char* a, const char* b) {
+    const std::size_t v = sysctl_size(a);
+    return v != 0 ? v : sysctl_size(b);
+  };
+  return {first("hw.perflevel0.l1dcachesize", "hw.l1dcachesize"),
+          first("hw.perflevel0.l2cachesize", "hw.l2cachesize"), sysctl_size("hw.l3cachesize")};
+#elif defined(__linux__) && defined(_SC_LEVEL1_DCACHE_SIZE)
+  const auto conf = [](int name) {
+    const long v = sysconf(name);
+    return v > 0 ? static_cast<std::size_t>(v) : std::size_t{0};
+  };
+  return {conf(_SC_LEVEL1_DCACHE_SIZE), conf(_SC_LEVEL2_CACHE_SIZE), conf(_SC_LEVEL3_CACHE_SIZE)};
+#else
+  return {0, 0, 0};
+#endif
+}
+
+// A column whose first element sits on a 128 byte boundary, the cache line on Apple silicon
+// and two lines on x86. at(k) is the column shifted k elements past that boundary.
+template <typename T>
+class AlignedColumn {
+ public:
+  explicit AlignedColumn(std::size_t n) : storage_(n + kPad) {
+    const auto addr = reinterpret_cast<std::uintptr_t>(storage_.data());
+    offset_ = (kAlign - addr % kAlign) % kAlign / sizeof(T);
+  }
+  T* at(std::size_t k) { return storage_.data() + offset_ + k; }
+
+ private:
+  static constexpr std::size_t kAlign = 128;
+  static constexpr std::size_t kPad = 2 * kAlign / sizeof(T);
+  std::vector<T> storage_;
+  std::size_t offset_ = 0;
+};
+
+// The benchmark contracts repeated to n rows, in 128 byte aligned columns. The values repeat
+// every inputs.size() rows but every row has its own address, so the memory traffic is real,
+// and the batch loop has no branches, so repeated values do not help it.
+struct SweepColumns {
+  AlignedColumn<optio::OptionType> type;
+  AlignedColumn<double> spot, strike, expiry, rate, dividend, sigma, out;
+
+  SweepColumns(const std::vector<Input>& inputs, std::size_t n)
+      : type(n), spot(n), strike(n), expiry(n), rate(n), dividend(n), sigma(n), out(n) {
+    // Fill a few elements past n too, so the shifted view reads initialized values.
+    for (std::size_t i = 0; i < n + 4; ++i) {
+      const Input& in = inputs[i % inputs.size()];
+      type.at(0)[i] = in.contract.type;
+      spot.at(0)[i] = in.contract.spot;
+      strike.at(0)[i] = in.contract.strike;
+      expiry.at(0)[i] = in.contract.expiry;
+      rate.at(0)[i] = in.contract.rate;
+      dividend.at(0)[i] = in.contract.dividend;
+      sigma.at(0)[i] = in.sigma;
+      out.at(0)[i] = 0.0;
+    }
+  }
+  // The first n rows with every column starting `shift` bytes past a 128 byte boundary.
+  optio::ContractBatch view(std::size_t n, std::size_t shift) {
+    const std::size_t d = shift / sizeof(double);
+    return {{type.at(shift / sizeof(optio::OptionType)), n},
+            {spot.at(d), n},
+            {strike.at(d), n},
+            {expiry.at(d), n},
+            {rate.at(d), n},
+            {dividend.at(d), n},
+            {sigma.at(d), n}};
+  }
+  std::span<double> output(std::size_t n, std::size_t shift) {
+    return {out.at(shift / sizeof(double)), n};
+  }
+};
+
+// One sample of ns per contract of price() on n rows. It makes enough calls to price at
+// least `work` contracts, so even a batch of 1 is timed well above the clock tick, after one
+// untimed call that brings the rows back into the caches the previous sample evicted.
+template <typename F>
+double sweep_sample(std::size_t n, std::size_t work, double& checksum, const std::span<double> out,
+                    F price) {
+  const std::size_t calls = std::max<std::size_t>(1, work / n);
+  price();
+  const auto start = Clock::now();
+  for (std::size_t c = 0; c < calls; ++c) price();
+  const auto stop = Clock::now();
+  checksum += out[0] + out[n - 1];
+  return std::chrono::duration<double, std::nano>(stop - start).count() /
+         static_cast<double>(calls * n);
+}
+
+double median(std::vector<double> v) {
+  std::sort(v.begin(), v.end());
+  return v[v.size() / 2];
+}
+
+struct SweepRow {
+  std::size_t n;
+  double aligned, shifted, pooled;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -377,6 +501,49 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Cache sweep. One thread on 128 byte aligned columns, the same columns shifted 8 bytes off
+  // that boundary, and a pool of every core with its default cutoff, at batch sizes from 1 to
+  // 10 million, so the working set walks out of each cache level in turn.
+  std::vector<std::size_t> cache_sizes_n;
+  for (std::size_t s = 1; s <= (quick ? std::size_t{1} << 14 : std::size_t{1} << 23); s *= 2) {
+    cache_sizes_n.push_back(s);
+  }
+  if (!quick) cache_sizes_n.push_back(10'000'000);
+  const std::size_t sweep_work = quick ? std::size_t{1} << 12 : std::size_t{1} << 20;
+  const int sweep_reps = quick ? 3 : 7;
+  std::vector<SweepRow> cache_rows;
+  {
+    SweepColumns sc(inputs, *std::max_element(cache_sizes_n.begin(), cache_sizes_n.end()));
+    optio::BatchPool pool(all_cores);
+    // Samples are taken in rounds, every size and variant once per round, and the variants
+    // swap order every round. A laptop's clock drifts over a run of this length, so timing
+    // each size to completion before the next would turn the drift into a false trend
+    // against size. The first round only warms up.
+    std::vector<std::vector<double>> samples(cache_sizes_n.size() * 3);
+    for (int round = 0; round <= sweep_reps; ++round) {
+      for (std::size_t i = 0; i < cache_sizes_n.size(); ++i) {
+        const std::size_t s = cache_sizes_n[i];
+        for (int v = 0; v < 3; ++v) {
+          const int variant = round % 2 == 0 ? v : 2 - v;
+          const std::size_t shift = variant == 1 ? 8 : 0;
+          const optio::ContractBatch in = sc.view(s, shift);
+          const std::span<double> out = sc.output(s, shift);
+          const double ns = variant == 2 ? sweep_sample(s, sweep_work, checksum, out,
+                                                        [&] { pool.price(in, out); })
+                                         : sweep_sample(s, sweep_work, checksum, out,
+                                                        [&] { optio::bs_price_batch(in, out); });
+          if (round > 0) samples[i * 3 + static_cast<std::size_t>(variant)].push_back(ns);
+        }
+      }
+    }
+    for (std::size_t i = 0; i < cache_sizes_n.size(); ++i) {
+      cache_rows.push_back({cache_sizes_n[i], median(samples[i * 3]), median(samples[i * 3 + 1]),
+                            median(samples[i * 3 + 2])});
+    }
+  }
+  const CacheSizes caches = cache_sizes();
+  constexpr std::size_t kBytesPerContract = sizeof(optio::OptionType) + 7 * sizeof(double);
+
   // Accuracy check on the same inputs: both solvers must recover every sigma, and the batch
   // must agree with the scalar solver on status and evaluation count.
   double worst_iv_error = 0.0;
@@ -471,6 +638,26 @@ int main(int argc, char** argv) {
   };
   sweep_table("batch size, back to back calls", sweep);
   sweep_table("batch size, after 1 ms idle", cold);
+  std::printf(
+      "\n| cache sweep, contracts | working set KB | 1 thr aligned ns / contract | 1 thr 8 bytes "
+      "off | %u thr aligned |\n|---:|---:|---:|---:|---:|\n",
+      all_cores);
+  for (const SweepRow& r : cache_rows) {
+    std::printf("| %zu | %.1f | %.2f | %.2f | %.2f |\n", r.n,
+                static_cast<double>(r.n * kBytesPerContract) / 1024.0, r.aligned, r.shifted,
+                r.pooled);
+  }
+  std::printf("\n%zu bytes per contract. data caches:", kBytesPerContract);
+  const std::pair<const char*, std::size_t> levels[] = {
+      {"L1", caches.l1}, {"L2", caches.l2}, {"L3", caches.l3}};
+  for (const auto& [name, bytes] : levels) {
+    if (bytes == 0) {
+      std::printf(" %s not reported.", name);
+    } else {
+      std::printf(" %s %zu KB holds %zu contracts.", name, bytes / 1024, bytes / kBytesPerContract);
+    }
+  }
+  std::printf("\n");
   std::printf(
       "\nlatency samples include one clock read pair, median overhead %.1f ns, clock resolution "
       "%.1f ns. nothing is subtracted.\n",

@@ -313,11 +313,52 @@ same machine state, so the speedups are the part to compare.
 * The full sweep over batch sizes, for workers that are still awake and for workers that were
   asleep, is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 
+### Batch size and the caches
+
+`make bench` also prices batches of 1 to 10 million contracts, doubling each time, to see what
+happens as the arrays outgrow each cache. A contract takes 60 bytes (six input doubles, the
+option type and the output), so the 128 KB L1 data cache of a performance core holds 2,184
+contracts and its 16 MB L2 holds 279,620. macOS reports no L3. The rows below are the median
+of three runs on battery, which ran slower than the table above.
+
+| Contracts | Working set | 1 thread, aligned, ns | 1 thread, 8 bytes off, ns | 15 threads, ns |
+|---:|---:|---:|---:|---:|
+| 1 | 60 B | 52.17 | 52.21 | 54.32 |
+| 2 | 120 B | 33.01 | 33.05 | 33.20 |
+| 64 | 3.8 KB | 29.47 | 29.48 | 29.18 |
+| 2,048 | 120 KB | 29.15 | 29.16 | 28.65 |
+| 32,768 | 1.9 MB | 28.87 | 29.21 | 5.84 |
+| 262,144 | 15 MB | 28.99 | 29.30 | 3.94 |
+| 2,097,152 | 120 MB | 28.97 | 29.29 | 3.87 |
+| 10,000,000 | 572 MB | 31.75 | 29.33 | 3.00 |
+
+![Batch ns per contract against batch size](docs/images/cache.png)
+
+* There is no step where L1 or L2 runs out. One thread reads about 2 GB per second, while each
+  contract spends about 29 ns on `exp`, `log` and the normal CDF, so the hardware prefetcher
+  has every line in place long before the loop needs it. The batch is bound by arithmetic, not
+  by memory
+* The few points that rise above 29 ns sit on fixed levels, about 25.5, 29 and 33.5 ns, that
+  come from the clock frequency on battery, and which sizes land on them changes from run to
+  run. In one test the sizes ran largest first and 10 million contracts was the fastest row
+* Small batches pay a fixed cost per call. One contract takes 52 ns and two take 33 ns each,
+  and from 16 contracts on the time is within 5% of the floor
+* Columns that start 8 bytes past a 128 byte boundary were 1 to 2% slower than aligned ones
+  at every size from 4,096 to 2 million contracts. Inside L1 they matched at every size but
+  256. The benchmark
+  allocates its columns aligned, and callers who allocate their own can do the same
+* 15 threads reach 3.0 ns per contract at 10 million, about 20 GB per second, and are still
+  getting faster, so memory bandwidth does not limit the pool either. Below the default cutoff
+  of 3,840 contracts the pool runs on the calling thread, which is why its column matches one
+  thread there
+* Software prefetch added 15 ns to a call of one contract and made no size more than about 1%
+  faster, so it was not kept. The measurements are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+
 ## Charts
 
 `make plots` builds Release and runs [tools/plot.py](tools/plot.py), which calls the `optio`
 command line pricer once per point and parses what it prints, then runs `optio_bench` once for
-the latency chart. The PNGs are written to `docs/images/`.
+the latency chart and the cache chart above. The PNGs are written to `docs/images/`.
 
 ![Call and put price and delta against spot](docs/images/price_delta.png)
 

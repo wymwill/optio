@@ -8,6 +8,11 @@
 //
 // Results equal bs_price element by element within 1e-14 times spot, because it uses the
 // vectorizable exp, log and N from fast_math.hpp (tests/batch_test.cpp measures it).
+//
+// The loop is bound by arithmetic, not memory: it runs at the same ns per contract from a
+// batch that fits in L1 to one of 10 million contracts. Columns that start on a 128 byte
+// boundary were 1 to 2 percent faster than columns 8 bytes off it once the batch outgrew L1,
+// so callers that allocate their own columns may as well align them (docs/BENCHMARKS.md).
 
 #include <cstddef>
 #include <span>

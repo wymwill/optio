@@ -358,11 +358,156 @@ before against 41, 42 and 83 after for the price, and 125, 334 and 541 before ag
 and 542 after for implied vol. The checksum changed because it now also sums the batch
 sigmas. The README table for the other rows still shows the Black 76 runs.
 
+## Cache and memory
+
+### Method
+
+`optio_bench` builds one set of columns for 10 million contracts, the 100,000 benchmark
+contracts repeated. Every row has its own address, so the memory traffic is real, and the
+batch loop has no branches, so repeated values do not make it faster. Each column starts on a
+128 byte boundary, the cache line on Apple silicon. The sweep times `bs_price_batch` on the
+first n rows for n = 1, 2, 4 and so on to 8,388,608, then 10,000,000, in three variants.
+
+* One thread on the aligned columns
+* One thread on the same columns shifted 8 bytes past the boundary
+* A `BatchPool` of every core with its default cutoff, so a small batch stays on the calling
+  thread as it would in use
+
+A sample makes enough calls to price at least 1,048,576 contracts, so a batch of 1 is timed
+over a million calls and a batch above a million over one call. One untimed call before each
+sample brings the rows back into whatever cache holds them. The bench reports the median of 7
+samples per cell.
+
+The samples are taken in rounds. Each round takes one sample of every size and variant, and
+the variants swap order every round. A first version timed each size to completion before
+the next, and its times rose at the largest sizes. Run with the sizes in reverse order, 10
+million contracts came out as the fastest row at 23.4 ns and the slowdown moved to whichever
+sizes ran last. On battery the clock frequency steps down during a run, and finishing one size
+before the next turns those steps into a false trend against size. The rounds spread the steps
+over every cell.
+
+The bench prints the cache sizes the system reports. On macOS it reads `hw.perflevel0`, the
+fastest cores, where a single thread runs. On Linux it reads `sysconf`. A contract takes 60
+bytes, six input doubles, the 4 byte option type and the output double.
+
+### Results
+
+Three runs of `./build/release/optio_bench` on battery, median of the three. The M5 Pro
+reports a 128 KB L1 data cache (2,184 contracts) and a 16 MB L2 shared by the 5 fastest cores
+(279,620 contracts), and no L3.
+
+| Contracts | Working set KB | 1 thread, aligned, ns | 1 thread, 8 bytes off, ns | 15 threads, ns |
+|---:|---:|---:|---:|---:|
+| 1 | 0.1 | 52.17 | 52.21 | 54.32 |
+| 2 | 0.1 | 33.01 | 33.05 | 33.20 |
+| 4 | 0.2 | 32.07 | 32.05 | 32.25 |
+| 8 | 0.5 | 30.61 | 30.60 | 30.50 |
+| 16 | 0.9 | 29.88 | 29.90 | 29.82 |
+| 32 | 1.9 | 29.59 | 29.59 | 29.38 |
+| 64 | 3.8 | 29.47 | 29.48 | 29.18 |
+| 128 | 7.5 | 29.15 | 29.15 | 29.18 |
+| 256 | 15.0 | 29.19 | 29.59 | 29.05 |
+| 512 | 30.0 | 29.17 | 29.15 | 28.64 |
+| 1,024 | 60.0 | 29.18 | 29.18 | 28.56 |
+| 2,048 | 120.0 | 29.15 | 29.16 | 28.65 |
+| 4,096 | 240.0 | 29.17 | 29.79 | 20.11 |
+| 8,192 | 480.0 | 28.81 | 29.12 | 11.51 |
+| 16,384 | 960.0 | 28.65 | 29.05 | 7.74 |
+| 32,768 | 1,920 | 28.87 | 29.21 | 5.84 |
+| 65,536 | 3,840 | 28.85 | 29.20 | 4.80 |
+| 131,072 | 7,680 | 28.84 | 29.23 | 4.27 |
+| 262,144 | 15,360 | 28.99 | 29.30 | 3.94 |
+| 524,288 | 30,720 | 28.94 | 29.26 | 3.84 |
+| 1,048,576 | 61,440 | 29.02 | 29.31 | 3.91 |
+| 2,097,152 | 122,880 | 28.97 | 29.29 | 3.87 |
+| 4,194,304 | 245,760 | 33.51 | 33.89 | 3.91 |
+| 8,388,608 | 491,520 | 32.57 | 29.32 | 3.22 |
+| 10,000,000 | 585,938 | 31.75 | 29.33 | 3.00 |
+
+* **No cache cliff.** From 8 contracts to 2 million the single thread time stays between 28.7
+  and 30.6 ns, with no step at 2,184 contracts where L1 runs out or at 279,620 where L2 runs
+  out. At 29 ns for 60 bytes one thread streams about 2 GB per second. The loop reads eight
+  arrays front to back, the pattern the hardware prefetcher handles best, and it spends far
+  longer on `exp`, `log` and the normal CDF than the next line takes to arrive
+* **The rows above 29 ns are the clock.** The three runs put 4 million contracts at 28.95,
+  33.54 and 33.51 ns and 10 million at 31.86, 28.98 and 31.75. The values sit on a few levels,
+  about 25.5, 29 and 33.5 ns, which is what frequency steps look like, and a different size
+  lands on the higher level in each run
+* **Fixed cost per call.** One contract takes 52 ns, about 23 ns more than the floor, which
+  is the call itself and the scalar tail the vector loop leaves. From 16 contracts on that cost
+  is spread thin enough to stay within 5% of the floor
+* **Alignment.** Shifted 8 bytes, every 16 byte vector load in 8 straddles two 128 byte lines.
+  Inside L1 the two columns match within 0.02 ns at every size but 256, where the shifted one
+  took 0.4 ns longer. From 4,096 to 2 million contracts the shifted
+  columns took 1.0 to 2.1% longer in every row, and the variants alternate order each round,
+  so this is not an ordering effect. The library takes spans and allocates nothing, so there
+  is nothing to change in it. The benchmark allocates its columns aligned, and `batch.hpp`
+  says so for callers
+* **Threads.** The pool keeps getting faster up to 10 million contracts, where 3.00 ns per
+  contract is about 20 GB per second. Memory bandwidth is not the limit at that rate, and the
+  working set leaving the combined 32 MB of L2 on the three core clusters shows no step either.
+  Below 3,840 contracts, the default cutoff for 15 threads, the pool runs on the calling
+  thread and matches the single thread column
+
+### Software prefetch, tried and not kept
+
+The batch loop was changed by hand to work in blocks of 16 contracts, one 128 byte line of
+doubles, and to issue `__builtin_prefetch` for all eight arrays a fixed distance ahead at the
+start of each block. Two distances were tried, 256 and 2,048 contracts ahead, which is 2 KB
+and 16 KB per array. clang still vectorized the inner loop with width 2. The two builds and
+the unchanged one ran alternately three times each, with the first version of the sweep that
+timed each size to completion. Median of the three, one thread, aligned, ns per contract.
+
+| Contracts | No prefetch | 256 ahead | 2,048 ahead |
+|---:|---:|---:|---:|
+| 1 | 40.49 | 55.31 | 55.17 |
+| 256 | 23.25 | 23.06 | 23.06 |
+| 2,048 | 23.22 | 23.01 | 23.24 |
+| 65,536 | 22.98 | 25.58 | 25.85 |
+| 1,048,576 | 23.08 | 28.78 | 29.02 |
+| 10,000,000 | 33.62 | 33.28 | 33.57 |
+
+* At 1 contract the block loop and the bounds check added 15 ns to every call
+* Inside L1 the difference was 0.21 ns or less, within noise
+* Beyond L1 both distances were slower. Those runs predate the rounds, so part of that gap may
+  be frequency steps, but no size got more than about 1% faster, and the hardware prefetcher
+  already keeps up with a loop that consumes 2 GB per second
+* The batch code is unchanged
+
+These builds lived in a scratch copy of the repository and are not part of it, so treat the
+table as the reason for the choice, not as a result to reproduce.
+
+### Before and after
+
+The change adds the sweep to `optio_bench` and the cache chart to `tools/plot.py`, and changes
+no library code. Three runs before and three after, median of the three, on battery. The
+machine throttled in two of the three after runs, so the medians moved. The fastest run of
+each set is shown too, and those agree within 4% on every row.
+
+| Operation | Before, median ns | After, median ns | Before, fastest | After, fastest |
+|---|---:|---:|---:|---:|
+| Black Scholes price | 46.0 | 59.6 | 41.1 | 40.8 |
+| Black Scholes price, batch | 25.0 | 32.6 | 22.5 | 22.4 |
+| Price and 5 Greeks | 46.1 | 59.8 | 41.1 | 41.2 |
+| Black 76 price | 46.4 | 60.7 | 41.6 | 41.8 |
+| Black 76 price and 5 Greeks | 47.8 | 62.6 | 42.7 | 42.9 |
+| Implied vol | 242.4 | 312.6 | 215.3 | 215.5 |
+| Implied vol, batch | 139.9 | 178.0 | 125.9 | 121.9 |
+| American option, CRR with 500 steps | 142,235 | 160,330 | 127,410 | 127,395 |
+| American option, Leisen Reimer with 501 steps | 142,354 | 142,988 | 128,075 | 127,945 |
+
+Latency per call was 42, 84 and 125 ns (p50, p99, p99.9) before against 42, 84 and 84 after
+for the price, and 250, 667 and 1,042 before against 209, 625 and 958 after for implied vol.
+Implied vol needs 3.83 evaluations on average and 16 at worst in both, and the batch solver
+differs from the scalar one on no row. The checksum changed because it now also sums the
+sweep outputs. A full run takes about a minute now against about 15 seconds before, almost
+all of it the sweep. The README table for the other rows still shows the Black 76 runs.
+
 ## Charts
 
-`make plots` redraws the three README charts. The price, delta and gamma charts are
-deterministic, since each point is one call to the `optio` CLI. The latency chart is one
-`optio_bench` run, so its tail bars move between runs like the table does.
+`make plots` redraws the four README charts. The price, delta and gamma charts are
+deterministic, since each point is one call to the `optio` CLI. The latency and cache charts
+come from one `optio_bench` run, so its tail bars move between runs like the table does.
 
 ## Before and after the QuantLib cross check
 

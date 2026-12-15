@@ -4,11 +4,12 @@
     make plots                      # builds Release first, then runs this script
     python3 tools/plot.py           # same, if build/release already exists
 
-Writes three PNGs to docs/images/:
+Writes four PNGs to docs/images/:
 
 * price_delta.png  call and put price and delta against spot
 * gamma.png        gamma against spot at several expiries
 * latency.png      p50, p99 and p99.9 per call latency from one optio_bench run
+* cache.png        batch ns per contract against batch size, from the same optio_bench run
 
 Every point on the first two charts is one call to ./build/release/optio, parsed from its
 text output, so the charts show exactly what the CLI prints. Needs matplotlib and numpy.
@@ -107,29 +108,38 @@ def plot_gamma(cli, out_dir):
 
 
 def run_bench(bench):
-    """Run optio_bench once and return its latency rows and clock resolution."""
-    out = subprocess.run([str(bench)], check=True, capture_output=True, text=True).stdout
-    rows = {}
-    in_latency = False
+    """Run optio_bench once and return its text output."""
+    return subprocess.run([str(bench)], check=True, capture_output=True, text=True).stdout
+
+
+def parse_table(out, header):
+    """Return the rows of the markdown table whose header line starts with header."""
+    rows = []
+    inside = False
     for line in out.splitlines():
-        if line.startswith("| latency per call"):
-            in_latency = True
+        if line.startswith(header):
+            inside = True
             continue
-        if in_latency:
+        if inside:
             if not line.startswith("|"):
                 break
             cells = [c.strip() for c in line.strip("|").split("|")]
-            if cells[0].startswith("---"):
-                continue
-            rows[cells[0]] = [float(c) for c in cells[1:4]]  # p50, p99, p99.9
+            if not cells[0].startswith("---"):
+                rows.append(cells)
+    return rows
+
+
+def parse_latency(out):
+    """Return the latency rows and the clock resolution of one optio_bench output."""
+    rows = {r[0]: [float(c) for c in r[1:4]] for r in parse_table(out, "| latency per call")}
     match = re.search(r"clock resolution ([0-9.]+) ns", out)
     if not rows or match is None:
         sys.exit("could not parse the optio_bench latency table")
     return rows, float(match.group(1))
 
 
-def plot_latency(bench, out_dir):
-    rows, resolution = run_bench(bench)
+def plot_latency(out, out_dir):
+    rows, resolution = parse_latency(out)
     labels = list(rows)
     quantiles = ["p50", "p99", "p99.9"]
     x = np.arange(len(labels))
@@ -154,11 +164,50 @@ def plot_latency(bench, out_dir):
     plt.close(fig)
 
 
+def plot_cache(out, out_dir):
+    table = parse_table(out, "| cache sweep")
+    header = next(line for line in out.splitlines() if line.startswith("| cache sweep"))
+    threads = re.search(r"\| (\d+) thr aligned \|$", header)
+    if not table or threads is None:
+        sys.exit("could not parse the optio_bench cache sweep table")
+    sizes = np.array([float(r[0]) for r in table])
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    series = (
+        (2, "1 thread, 128 byte aligned", "tab:blue", "-"),
+        (3, "1 thread, 8 bytes off", "tab:orange", "--"),
+        (4, f"{threads.group(1)} threads, pool with default cutoff", "tab:green", "-"),
+    )
+    for col, label, colour, style in series:
+        ax.plot(sizes, [float(r[col]) for r in table], style, color=colour, marker=".",
+                label=label)
+    for level, kb, contracts in re.findall(r"(L\d) (\d+) KB holds (\d+) contracts", out):
+        ax.axvline(float(contracts), color="grey", lw=0.8, ls=":")
+        size = f"{int(kb) // 1024} MB" if int(kb) >= 1024 else f"{kb} KB"
+        ax.text(float(contracts) * 1.08, 0.97, f"{level} full\n{size}", fontsize=8,
+                va="top", transform=ax.get_xaxis_transform())
+    ax.set_xscale("log", base=2)
+    ax.set_yscale("log")
+    ticks = [1, 2, 5, 10, 20, 50]
+    ax.set_yticks(ticks, [str(t) for t in ticks])
+    ax.minorticks_off()
+    ax.set_ylim(1, 80)
+    ax.set_xlabel("Contracts per batch (log scale)")
+    ax.set_ylabel("ns per contract (log scale)")
+    ax.set_title("Black Scholes batch, one optio_bench run")
+    ax.grid(alpha=0.3)
+    ax.legend(frameon=False, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(out_dir / "cache.png", **SAVE)
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--build-dir", default=str(ROOT / "build" / "release"))
     parser.add_argument("--out-dir", default=str(ROOT / "docs" / "images"))
-    parser.add_argument("--skip-bench", action="store_true", help="do not redraw latency.png")
+    parser.add_argument(
+        "--skip-bench", action="store_true", help="do not redraw latency.png and cache.png"
+    )
     args = parser.parse_args()
 
     build = Path(args.build_dir)
@@ -172,7 +221,9 @@ def main():
     plot_price_delta(cli, out_dir)
     plot_gamma(cli, out_dir)
     if not args.skip_bench:
-        plot_latency(bench, out_dir)
+        out = run_bench(bench)
+        plot_latency(out, out_dir)
+        plot_cache(out, out_dir)
     print(f"wrote charts to {out_dir}")
 
 
