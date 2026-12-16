@@ -12,7 +12,8 @@ How `bench/bench.cpp` measures the numbers in the README.
 5. It solves implied vol again for every contract and exits with code 1 if any recovered
    sigma is off by more than `1e-6`, from the scalar solver or from the batch solver. It also
    prints how many rows of the batch differ from the scalar solver in status or in evaluation
-   count.
+   count. It also exits with code 1 if a row of the option chain benchmark fails to parse, is
+   not solved or is off by more than `1e-6`.
 
 ## Why time the batch
 
@@ -503,10 +504,68 @@ differs from the scalar one on no row. The checksum changed because it now also 
 sweep outputs. A full run takes about a minute now against about 15 seconds before, almost
 all of it the sweep. The README table for the other rows still shows the Black 76 runs.
 
+## Option chain
+
+`optio_bench` times what `optio chain` does with a file, except reading it. The 100,000
+benchmark contracts become the lines of one chain on spot 100 with rate 3% and dividend 1.5%,
+each line holding the strike, type, expiry and a bid and ask 1% either side of the Black
+Scholes price at the contract's vol, written with 17 digits. Every pass parses all lines with
+`parse_chain_row` into columns that were sized once, takes each mid with `chain_mid` and
+solves the mids with one call to `implied_vol_batch`. The clock is read before the parse,
+between the parse and the solve, and after the solve, and each row of the table is the median
+of 11 passes divided by 100,000.
+
+### Results
+
+Three runs of `./build/release/optio_bench`, median of the three, on battery power, in the
+same session as the before and after table below. The machine ran about 1.5 times slower than
+for the README table, so the batch implied vol row of the same runs is shown next to it.
+
+| Operation | ns per row | Rows per second |
+|---|---:|---:|
+| Parse a quote line and take the mid | 149.2 | 6.7M |
+| Parse and solve | 276.5 | 3.6M |
+| Implied vol, batch, on the benchmark prices | 125.8 | 7.9M |
+
+* Solving takes about 127 ns per row, the parse and solve row less the parse row, which is
+  the batch implied vol row. A row of the chain is the same kind of contract as a benchmark
+  contract
+* Parsing costs more than solving. Each line is split on commas and its four numbers are
+  copied to a buffer and read with `strtod`. These runs did not time the parts of the parse
+  separately
+* All 100,000 rows parse and solve, and the worst vol error is `3.85e-07`, on a low vega row
+  where the solver stops on the price tolerance
+
+### Before and after
+
+The change adds the chain parser, the `optio chain` command and the two chain rows, and
+changes no pricing or solver code. Three runs before and three after, median of the three, on
+battery power, so every row is about 1.5 times the README table.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 40.7 | 40.5 |
+| Black Scholes price, batch | 22.4 | 22.5 |
+| Price and 5 Greeks | 41.1 | 40.8 |
+| Black 76 price | 41.9 | 41.5 |
+| Black 76 price and 5 Greeks | 43.0 | 42.5 |
+| Implied vol | 217.3 | 215.6 |
+| Implied vol, batch | 127.0 | 125.8 |
+| Option chain, parse | | 149.2 |
+| Option chain, parse and solve | | 276.5 |
+| American option, CRR with 500 steps | 127,464 | 127,457 |
+| American option, Leisen Reimer with 501 steps | 127,967 | 127,947 |
+
+Every row moved by 1.2 percent or less, which is run to run noise. Latency per call was the
+same in all six runs, 42, 84 and 84 ns (p50, p99, p99.9) for the price and 208, 542 and 833
+or 834 ns for implied vol. The checksum changed because it now also sums the chain sigmas. The
+README table for the other rows still shows the earlier, plugged in runs.
+
 ## Charts
 
-`make plots` redraws the four README charts. The price, delta and gamma charts are
-deterministic, since each point is one call to the `optio` CLI. The latency and cache charts
+`make plots` redraws the five README charts. The price, delta and gamma charts are
+deterministic, since each point is one call to the `optio` CLI, and so is the smile chart,
+which is one call to `optio chain` on the committed synthetic chain. The latency and cache charts
 come from one `optio_bench` run, so its tail bars move between runs like the table does.
 
 ## Before and after the QuantLib cross check

@@ -41,7 +41,7 @@ if(OPTIO_NATIVE)
 endif()
 
 add_library(optio src/black_scholes.cpp src/black76.cpp src/implied_vol.cpp src/binomial.cpp
-                  src/batch.cpp src/batch_pool.cpp)
+                  src/batch.cpp src/batch_pool.cpp src/chain.cpp)
 target_include_directories(optio PUBLIC include)
 find_package(Threads REQUIRED)
 target_link_libraries(optio PUBLIC optio_options Threads::Threads)
@@ -66,9 +66,15 @@ if(OPTIO_BUILD_TESTS)
     tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp
     tests/binomial_test.cpp tests/batch_test.cpp tests/fast_math_test.cpp
     tests/robustness_test.cpp tests/black76_test.cpp tests/batch_pool_test.cpp
-    tests/implied_vol_batch_test.cpp tests/quantlib_test.cpp)
+    tests/implied_vol_batch_test.cpp tests/quantlib_test.cpp tests/chain_test.cpp)
   target_link_libraries(optio_tests PRIVATE optio doctest::doctest)
   target_compile_definitions(optio_tests PRIVATE
     OPTIO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   add_test(NAME optio_tests COMMAND optio_tests)
+  # The CLI must read the committed synthetic chain and solve every row.
+  add_test(NAME optio_chain_cli
+    COMMAND optio_cli chain ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synthetic_chain.csv
+            --spot 100 --rate 0.04 --div 0.01)
+  set_tests_properties(optio_chain_cli PROPERTIES
+    PASS_REGULAR_EXPRESSION "194 quotes, 194 solved")
 endif()

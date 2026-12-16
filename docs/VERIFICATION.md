@@ -131,6 +131,36 @@ The test allows the evaluation count to differ by one, because the batch prices 
 `exp` and N. A contract whose final price error lands within about `1e-14` of the tolerance
 could stop one step apart. On these rows none does.
 
+## Option chain
+
+`tests/chain_test.cpp`, plus `optio_chain_cli` in ctest
+
+`tests/data/synthetic_chain.csv` is synthetic, not market data. `tools/make_chain.py` writes
+it from a smile chosen in that script, quadratic in log moneyness with skew and curvature that
+shrink like 1 over the square root of expiry. It has 194 quotes on spot 100, rate 4% and
+dividend 1%, at four expiries from 0.1 to 1 year and strikes from 70 to 130. Each bid and ask
+is the Black Scholes price at the smile's vol minus and plus a half spread of one cent plus 1%
+of the price, written with 8 decimals, so each mid is that price to within `1e-8`. Quotes whose
+bid would fall below one cent are left out. The file keeps the true vol in an extra column,
+which `optio chain` ignores.
+
+| Check | Result |
+|---|---|
+| The committed chain solved with `implied_vol_batch` | all 194 rows `Ok`, largest vol error `3.5e-8`, largest mid error against the model price `4.9e-9` |
+| A second smile priced in the test, written with 17 digits, columns in another order, an extra column, `C` and `p` as types and CRLF line ends | all 153 rows `Ok`, the vol within `max(1e-8, 1e-9 / vega)` and 148 of them within `1e-8`, and the price at the recovered vol within `7.7e-11` of the mid |
+| The header | the five names once each, in any order and any case, with other columns ignored, and a missing, repeated or misspelt name, another separator, an empty line, a line over 4,096 characters or over 64 fields rejected |
+| Rows | spaces, tabs and `\r` trimmed, and a missing or extra field, an unknown or empty type, an empty number, text after a number or a space inside it, a number over 63 characters and a layout with no header rejected, leaving the quote unchanged |
+| The mid | `(bid + ask) / 2` when `0 <= bid <= ask` and ask is finite, otherwise NaN |
+| Bad quotes in a solved chain | crossed and negative quotes and an invalid strike or expiry give `InvalidInput`, a zero quote `BelowIntrinsic`, a quote above spot for a call `AboveUpperBound`, and every one sigma 0 |
+| 20,000 seeded random lines, half random characters including NUL, half a valid row with a few characters replaced | no crash under the sanitizers, and every row that parses has a valid type and a mid between bid and ask or NaN |
+| `optio chain` on the committed file | prints `194 quotes, 194 solved` |
+
+The five rows of the second smile that miss `1e-8` are puts at 0.05 years with strikes from
+124 to 140, deep in the money, with vega from `4e-4` down to `6e-7`. The solver stops when the
+price is within `1e-10` of the mid, and at a vega of `6e-7` that leaves about `2.7e-5` in vol,
+so these quotes say almost nothing about vol. It is the same bound as the scalar round trip
+test.
+
 ## Binomial tree
 
 `tests/binomial_test.cpp`

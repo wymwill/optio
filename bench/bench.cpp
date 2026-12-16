@@ -12,6 +12,9 @@
 // A convergence table prices European options with both binomial trees at several step
 // counts and reports the largest error against the closed form and the median ns per price.
 //
+// A chain row times `optio chain`'s work without the file: parsing CSV quote lines held in
+// memory with parse_chain_row, taking each mid and solving them all with implied_vol_batch.
+//
 // A second table times every call on its own to get the latency distribution (p50, p99,
 // p99.9, max). Those numbers include one clock read and are limited by the clock's
 // resolution, both of which are measured and printed. Nothing is subtracted.
@@ -24,6 +27,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -39,6 +43,7 @@
 #include "optio/binomial.hpp"
 #include "optio/black76.hpp"
 #include "optio/black_scholes.hpp"
+#include "optio/chain.hpp"
 #include "optio/implied_vol.hpp"
 
 namespace {
@@ -163,6 +168,82 @@ double iv_batch_ns_per_solve(IvColumns& cols, int reps, double& checksum) {
   }
   std::sort(samples.begin(), samples.end());
   return samples[samples.size() / 2];
+}
+
+// The benchmark contracts as the lines of an option chain on one underlying (spot 100, rate 3%,
+// dividend 1.5%), with each quote 1% either side of the Black Scholes price at the contract's
+// vol, so the mid is that price. The columns are sized once and reused by every pass.
+struct ChainText {
+  static constexpr double kRate = 0.03;
+  static constexpr double kDividend = 0.015;
+  std::vector<std::string> lines;
+  std::vector<double> sigma;  // the vol each quote was priced at
+  optio::ChainLayout layout;
+  std::vector<optio::OptionType> type;
+  std::vector<double> spot, strike, expiry, rate, dividend, mid;
+  std::vector<optio::IvResult> out;
+
+  explicit ChainText(const std::vector<Input>& inputs) {
+    const bool ok = optio::parse_chain_header("strike,type,expiry,bid,ask", layout);
+    (void)ok;
+    char text[160];
+    for (const Input& in : inputs) {
+      const optio::Contract& c = in.contract;
+      const double price =
+          optio::bs_price({c.type, 100.0, c.strike, c.expiry, kRate, kDividend}, in.sigma);
+      std::snprintf(text, sizeof text, "%.17g,%s,%.17g,%.17g,%.17g", c.strike,
+                    c.type == optio::OptionType::Call ? "call" : "put", c.expiry, 0.99 * price,
+                    1.01 * price);
+      lines.emplace_back(text);
+      sigma.push_back(in.sigma);
+    }
+    const std::size_t n = lines.size();
+    type.resize(n);
+    spot.assign(n, 100.0);
+    strike.resize(n);
+    expiry.resize(n);
+    rate.assign(n, kRate);
+    dividend.assign(n, kDividend);
+    mid.resize(n);
+    out.resize(n);
+  }
+  // Parses every line into the columns. Returns the number of lines that failed to parse.
+  std::size_t parse() {
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+      optio::ChainQuote q;
+      if (!optio::parse_chain_row(lines[i], layout, q)) ++bad;
+      type[i] = q.type;
+      strike[i] = q.strike;
+      expiry[i] = q.expiry;
+      mid[i] = optio::chain_mid(q.bid, q.ask);
+    }
+    return bad;
+  }
+  void solve() { optio::implied_vol_batch({type, spot, strike, expiry, rate, dividend, mid}, out); }
+};
+
+// Median ns per row of parsing the chain, and of parsing and solving it, over reps passes.
+std::pair<double, double> chain_ns_per_row(ChainText& chain, int reps, double& checksum,
+                                           std::size_t& bad_rows) {
+  bad_rows = chain.parse();  // warm up
+  chain.solve();
+  std::vector<double> parse_samples;
+  std::vector<double> total_samples;
+  const double n = static_cast<double>(chain.lines.size());
+  for (int r = 0; r < reps; ++r) {
+    const auto start = Clock::now();
+    bad_rows += chain.parse();
+    const auto parsed = Clock::now();
+    chain.solve();
+    const auto stop = Clock::now();
+    for (const optio::IvResult& v : chain.out) checksum += v.sigma;
+    parse_samples.push_back(std::chrono::duration<double, std::nano>(parsed - start).count() / n);
+    total_samples.push_back(std::chrono::duration<double, std::nano>(stop - start).count() / n);
+  }
+  std::sort(parse_samples.begin(), parse_samples.end());
+  std::sort(total_samples.begin(), total_samples.end());
+  return {parse_samples[parse_samples.size() / 2], total_samples[total_samples.size() / 2]};
 }
 
 // Median ns per contract of one bs_price_batch call over the whole set.
@@ -437,6 +518,19 @@ int main(int argc, char** argv) {
   });
   IvColumns iv_cols(inputs);
   const double t_iv_batch = iv_batch_ns_per_solve(iv_cols, reps, checksum);
+  ChainText chain(inputs);
+  std::size_t chain_bad_rows = 0;
+  const auto [t_chain_parse, t_chain] = chain_ns_per_row(chain, reps, checksum, chain_bad_rows);
+  std::size_t chain_unsolved = 0;
+  double worst_chain_error = 0.0;
+  for (std::size_t i = 0; i < chain.out.size(); ++i) {
+    if (chain.out[i].status != optio::IvStatus::Ok) {
+      ++chain_unsolved;
+    } else {
+      worst_chain_error =
+          std::max(worst_chain_error, std::fabs(chain.out[i].sigma - chain.sigma[i]));
+    }
+  }
   const double t_tree = median_ns_per_call(tree_inputs, reps, checksum, [](const Input& in) {
     return optio::binomial_price(in.contract, in.sigma, 500, optio::Exercise::American);
   });
@@ -573,6 +667,8 @@ int main(int argc, char** argv) {
   row("Black 76 price + 5 Greeks", t_b76_greeks);
   row("implied vol (safeguarded Newton)", t_iv);
   row("implied vol, batch", t_iv_batch);
+  row("option chain, parse rows", t_chain_parse);
+  row("option chain, parse and solve", t_chain);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
   std::printf("| American put/call, Leisen-Reimer 501 steps | %.0f | %.1fK |\n", t_lr, 1e6 / t_lr);
   std::printf(
@@ -671,5 +767,11 @@ int main(int argc, char** argv) {
       "whose status or evaluation count differs from the scalar solver\n",
       static_cast<double>(batch_evaluations) / static_cast<double>(n), worst_batch_error,
       batch_mismatches);
-  return worst_iv_error < 1e-6 && worst_batch_error < 1e-6 ? 0 : 1;
+  std::printf(
+      "option chain: %zu rows, %zu failed to parse, %zu not solved, worst sigma error %.2e\n",
+      chain.lines.size(), chain_bad_rows, chain_unsolved, worst_chain_error);
+  return worst_iv_error < 1e-6 && worst_batch_error < 1e-6 && chain_bad_rows == 0 &&
+                 chain_unsolved == 0 && worst_chain_error < 1e-6
+             ? 0
+             : 1;
 }

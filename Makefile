@@ -1,5 +1,5 @@
 # Thin wrapper over the CMake presets so the common tasks are one word.
-.PHONY: build release test bench plots quantlib sanitize format clean
+.PHONY: build release test bench plots quantlib chain sanitize format clean
 
 build:
 	cmake --preset release
@@ -18,6 +18,9 @@ plots: build
 
 quantlib: build
 	./build/release/optio_tests -ts=quantlib
+
+chain: build
+	./build/release/optio chain tests/data/synthetic_chain.csv --spot 100 --rate 0.04 --div 0.01
 
 sanitize:
 	cmake --preset debug

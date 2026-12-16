@@ -6,7 +6,7 @@
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
 of contracts with SIMD in about 15 ns each and splits them across a fixed thread pool, solves for implied volatility with a solver that
-cannot diverge, one at a time or many at once with SIMD, and prices American early exercise with two binomial trees. Every formula is checked against textbook
+cannot diverge, one at a time or many at once with SIMD, reads an option chain from a CSV file and solves the vol of every quote, and prices American early exercise with two binomial trees. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
 
@@ -33,6 +33,10 @@ reproduced by one command.
   Newton or bisection and mark the lanes that have converged. After each step the unfinished
   lanes move to the front, so one slow contract does not make its neighbours wait. It gives the
   same status as the scalar solver on every row tested
+* **Implied vol from an option chain.** `optio chain FILE.csv` reads the strike, type, expiry,
+  bid and ask of every quote, finding the columns by name in the header, and solves the vol of
+  every mid in one call to `implied_vol_batch`. The parser splits each line into views and
+  allocates nothing, and a crossed or negative quote is reported instead of solved
 * **Binomial trees for American options.** Cox Ross Rubinstein and Leisen Reimer share one
   rollback in one array, with early exercise checked at every node. Leisen Reimer uses the
   Peizer Pratt inversion to center the tree on the strike, so its European error falls like 1
@@ -74,6 +78,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
 | Batch implied vol | Matches the scalar solver | 6,724 grid rows at, inside and beyond the bounds, the same status on every row and the same evaluation count, 2,330 solved with sigma within the stopping tolerance, plus 60,000 random rows |
+| Option chain | Recovers the smile it was priced from | A synthetic 194 quote chain within `3.5e-8` in vol, a second smile in the test within `max(1e-8, 1e-9 / vega)`, bad quotes reported by status, and 20,000 random lines parsed without a crash under the sanitizers |
 | American exercise | American at least European, at least intrinsic | Both binomial trees on the grid, and an American call without dividends equals the European one |
 | Leisen Reimer tree | Converges like 1 over steps squared | Error falls by more than 3.5 each time the steps double, and it is within `1e-4` of Black Scholes on all 960 grid contracts at 501 steps |
 | QuantLib | Agrees with an independent library | All 960 grid contracts against QuantLib 1.44, European within `6.4e-14` and the American Leisen Reimer tree within `1.7e-9` of QuantLib's tree at the same steps |
@@ -117,6 +122,7 @@ make sanitize    # Debug build and tests under ASan and UBSan
 make bench       # the throughput table below
 make plots       # redraw the charts below into docs/images
 make quantlib    # the differences against QuantLib
+make chain       # implied vols of the synthetic option chain
 ```
 
 Optio needs CMake 3.25 or newer and a C++20 compiler. CI tests Apple clang and GCC. doctest is
@@ -180,6 +186,30 @@ Solve for implied vol from a market price.
 ```
 implied vol  0.237206  (23.7206%, 3 iterations)
 ```
+
+Solve the implied vol of every quote in an option chain. The file is CSV with a header that
+names the columns strike, type, expiry, bid and ask in any order, and other columns are
+ignored. Spot, rate and dividend come from the flags and apply to every row. The output is CSV
+too, one row per quote, with the mid, its implied vol and a status. A crossed quote or a mid
+outside the no arbitrage bounds keeps its row with an empty vol and the reason.
+
+```bash
+./build/release/optio chain tests/data/synthetic_chain.csv --spot 100 --rate 0.04 --div 0.01
+```
+```
+strike,type,expiry,bid,ask,mid,iv,status
+70,call,0.1,29.88707619,30.51105753,30.19906686,0.44462931,ok
+72.5,call,0.1,27.42306631,27.99726967,27.71016799,0.40759876,ok
+72.5,put,0.1,0.01049026,0.0309042,0.02069723,0.40759875,ok
+75,call,0.1,24.96092168,25.48538474,25.22315321,0.37478229,ok
+```
+
+The first four of 194 rows are shown, and `194 quotes, 194 solved` goes to standard error.
+**This chain is synthetic, not market data.** [tools/make_chain.py](tools/make_chain.py)
+prices every quote from a smile it defines and keeps that vol in a `true_vol` column, so the
+output can be checked. The 72.5 call and put above were both priced at a vol of 0.4075987522.
+Over all 194 rows the largest difference between the solved and the true vol is `3.5e-8`
+(`tests/chain_test.cpp`), and the smile chart below compares every row.
 
 ## Performance
 
@@ -269,6 +299,22 @@ are the median of three runs of `make bench`, plugged in.
 
 The method is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
+### Option chain
+
+`make bench` also times the work of `optio chain` without the file read, on the 100,000
+benchmark contracts written as quote lines. These are the median of three runs on battery
+power in a later session, when the machine ran about 1.5 times slower than for the table above
+and the batch implied vol row took 125.8 ns.
+
+| Operation | ns per row | Rows per second |
+|---|---:|---:|
+| Parse a quote line and take the mid | 149.2 | 6.7M |
+| Parse and solve with `implied_vol_batch` | 276.5 | 3.6M |
+
+* Reading the text costs more than solving it. Each row's four numbers go through `strtod`
+* Adding the chain changed no other row by more than 1.2%. The before and after table is in
+  [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+
 ### Latency per call
 
 The same 100,000 contracts timed one call at a time, which gives the distribution instead of
@@ -357,8 +403,9 @@ of three runs on battery, which ran slower than the table above.
 ## Charts
 
 `make plots` builds Release and runs [tools/plot.py](tools/plot.py), which calls the `optio`
-command line pricer once per point and parses what it prints, then runs `optio_bench` once for
-the latency chart and the cache chart above. The PNGs are written to `docs/images/`.
+command line pricer once per point and parses what it prints, runs `optio chain` once for the
+smile chart, then runs `optio_bench` once for the latency chart and the cache chart above.
+The PNGs are written to `docs/images/`.
 
 ![Call and put price and delta against spot](docs/images/price_delta.png)
 
@@ -375,17 +422,26 @@ dated options near the money are the hardest to hedge.
 The latency chart comes from a single run, so its tail values can differ slightly from the
 table above, which takes the median of three runs.
 
+![Implied vol of every quote in the synthetic chain against its smile](docs/images/smile.png)
+
+`optio chain` solves every quote of the synthetic chain and the points land on the smile the
+chain was priced from. Where a strike has both a call and a put quote, the two land on the
+same point, as put call parity says they must. Again, the chain is synthetic, made by
+[tools/make_chain.py](tools/make_chain.py), and not market data.
+
 ## Layout
 
 ```
 include/optio/   types, normal, fast_math, black_scholes, black76, batch, batch_pool,
-                 implied_vol, binomial
+                 implied_vol, binomial, chain
 src/             implementations
 apps/            optio command line pricer
 bench/           optio_bench throughput benchmark
 tools/           plot.py, draws the README charts from the CLI and the benchmark
                  quantlib_check.py, writes the QuantLib reference prices
+                 make_chain.py, writes the synthetic option chain
 tests/           unit and property tests, shared contract grid, data/ for the QuantLib prices
+                 and the synthetic chain
 docs/            architecture, verification, benchmarks, images/ for the charts
 ```
 

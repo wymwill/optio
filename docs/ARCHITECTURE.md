@@ -17,6 +17,7 @@ allocates and starts its threads once when it is constructed and never again.
 | Batch pool | `optio/batch_pool.hpp` | The batch split across a fixed pool of threads |
 | Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure, one contract or a structure of arrays |
 | Binomial trees | `optio/binomial.hpp` | Cox Ross Rubinstein and Leisen Reimer pricers for American and European exercise |
+| Option chain | `optio/chain.hpp` | Reads the header and quote lines of a CSV option chain and takes each quote's mid |
 
 ```
              apps/optio.cpp (CLI)          bench/optio_bench (throughput)
@@ -35,7 +36,8 @@ allocates and starts its threads once when it is constructed and never again.
    +--------------------------------------------------------------+
 ```
 
-Dependencies only point down. `batch_pool` calls `batch`. `implied_vol` and `black76` call `black_scholes`, and every module uses
+Dependencies only point down. `batch_pool` calls `batch`. `chain` needs only `types`, and the
+CLI passes what it reads to `implied_vol_batch`. `implied_vol` and `black76` call `black_scholes`, and every module uses
 `types` and `normal`. The binomial tree is deliberately independent of the closed form, so
 comparing the two is a real test and not a tautology.
 
@@ -91,6 +93,17 @@ Then every unfinished lane takes the same safeguarded Newton step in one branch 
 with masks in place of the scalar solver's branches, and the price and vega come from
 `fast_math.hpp` so clang vectorizes it. After each step a second loop writes each lane's
 result and packs the lanes still running to the front, so the next step only touches those.
+
+**Option chain.** `optio chain FILE.csv --spot S` reads the file line by line in the CLI.
+`parse_chain_header` finds the strike, type, expiry, bid and ask columns by name in the first
+line that is not blank or a comment, and `parse_chain_row` reads each later line by that
+layout. Both work on a line in memory and split it into views on a stack array, so they
+neither allocate nor do I/O, and each number is copied to a 64 byte buffer for `strtod`.
+`chain_mid` turns a crossed or negative quote into NaN, which the solver reports as
+`InvalidInput`. The CLI fills one column per field with the spot, rate and dividend from its
+flags, solves every mid in one call to `implied_vol_batch` and prints one CSV row per quote,
+with the status of each and an empty vol where there is none. A row that cannot be parsed
+stops the run with its line number, since guessing at a broken file would hide the problem.
 
 **American exercise.** `binomial_price` writes the terminal payoffs into one array and rolls
 them back in place. For American exercise it takes the larger of holding and exercising at
