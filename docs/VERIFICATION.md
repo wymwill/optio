@@ -131,6 +131,29 @@ The test allows the evaluation count to differ by one, because the batch prices 
 `exp` and N. A contract whose final price error lands within about `1e-14` of the tolerance
 could stop one step apart. On these rows none does.
 
+## American implied volatility
+
+`tests/american_iv_test.cpp`
+
+| Check | Result |
+|---|---|
+| Round trip on the grid (American Leisen Reimer price at 101 steps, solve, compare) | 781 contracts solved, the tree price at the solved vol within `1e-10` of the target and the vol within `max(1e-8, 2e-10 / vega)`, with vega the tree's own by central difference |
+| Tree evaluations on the grid, counting every one | 3.4 on average, 19 at worst |
+| At the money put, 501 steps | 5 evaluations or fewer, vol within `1e-9` relative |
+| Put with early exercise value | the American vol recovered, and the European vol of the same price above it by more than 0.01 |
+| Call without dividends at 1001 steps | the American vol recovered, and the European vol within `1e-4` of it |
+| A put price above `K e^{-rT}`, which no European put reaches | `implied_vol` says `AboveUpperBound` and `american_implied_vol` recovers 150% vol |
+| Prices at or beyond the American bounds | `BelowIntrinsic` or `AboveUpperBound` |
+| A put price inside the bounds but below every price the tree can give (q above r, 20 years) | `BelowIntrinsic`, sigma 0 |
+| A vol above `sigma_max`, with the default cap and a cap of 1 | `AboveUpperBound`, never clamped |
+| An even step count | the same result as the next odd count |
+| Steps out of range, NaN price, expired contract, no iterations allowed | `InvalidInput` with sigma 0 and no evaluations |
+
+Of the 960 grid contracts, 167 have an American price within `1e-9` times spot of a bound, most
+of them deep in the money puts that the tree exercises at once, and are skipped as in the
+European round trip. 12 more are short, low vol contracts away from the money for which a 101
+step Leisen Reimer tree cannot be built, so there is no price to invert.
+
 ## Option chain
 
 `tests/chain_test.cpp`, plus `optio_chain_cli` in ctest
@@ -241,6 +264,7 @@ NaN), a random magnitude anywhere in the double range, or a raw random bit patte
 | `binomial_price` with either tree and step counts from `INT_MIN` to `INT_MAX` | NaN or a finite price at least 0, and a number whenever the documented conditions hold |
 | `bs_price_batch` on all rows, valid or not | no crash or sanitizer report, valid rows equal the scalar price to `1e-12` times the payoff scale |
 | `implied_vol_batch` on all rows with their implied vol targets, valid or not | the same status as `implied_vol` on every row, never NaN, and on the 1,610 solved rows sigma within the price tolerance plus `1e-13` times the payoff scale, divided by vega |
+| `american_implied_vol` on 20,000 rounds of its own seed, with step counts from `INT_MIN` to past the limit, tree prices, European prices and wild targets, and hostile options | a valid status, never NaN, `InvalidInput` for anything outside the domain, sigma inside `(0, sigma_max]` when solved, never `NoConvergence` with the default options, 484 solved |
 | `norm_pdf`, `norm_cdf`, `fast::exp`, `fast::log`, `fast::norm_cdf` on 200,000 hostile values | results in range, NaN passes through `fast::exp` as NaN |
 
 Out of 60,000 rounds, 7,921 contracts land inside the domain and 6,241 of those also get a
@@ -269,5 +293,6 @@ Each fix was checked by reverting it alone and watching the test fail.
 
 `optio_bench` solves implied vol again for all 100,000 benchmark contracts and exits with a
 nonzero code if any recovered sigma is off by more than `1e-6`, from the scalar solver or from
-the batch solver. CI runs it in Release on every
+the batch solver. It also exits with a nonzero code if `american_implied_vol` leaves any of its
+benchmark contracts unsolved or off by more than `1e-6`. CI runs it in Release on every
 push.

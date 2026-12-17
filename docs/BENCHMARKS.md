@@ -561,6 +561,66 @@ same in all six runs, 42, 84 and 84 ns (p50, p99, p99.9) for the price and 208, 
 or 834 ns for implied vol. The checksum changed because it now also sums the chain sigmas. The
 README table for the other rows still shows the earlier, plugged in runs.
 
+## American implied vol
+
+`optio_bench` prices the first 1,000 benchmark contracts (50 with `--quick`) as American
+options with the Leisen Reimer tree at 201 steps and keeps those whose price is more than
+`1e-6` above the American lower bound, the larger of the payoff now and the European lower
+bound. That leaves 988. It times `american_implied_vol` on them at the same step count, 11
+passes after a warm up, and reports the median ns per solve, the tree evaluations per solve on
+average and at worst, the rows not solved and the worst vol error. It exits with code 1 if any
+row is not solved or is off by more than `1e-6`.
+
+### Results
+
+Three runs of `./build/release/optio_bench`, median of the three, on battery power. The three
+runs took 75,659, 84,436 and 110,133 ns per solve as the machine slowed down over the session.
+
+| Operation | ns per solve | Solves per second |
+|---|---:|---:|
+| American implied vol, Leisen Reimer with 201 steps | 84,436 | 11.8K |
+
+* Every run needs 3.71 tree evaluations on average and 10 at worst, solves all 988 rows and
+  recovers every vol within `5.50e-08`
+* The fastest run took 75,659 ns, about 20,400 ns per evaluation. A 201 step tree updates
+  about 20,300 nodes, so this matches the cost per node of the American tree rows of that run
+* The starting guess is the European implied vol of the American price. Early exercise only
+  adds value, so that guess sits at or just above the root and the secant has little to do.
+  The first step uses the Black Scholes vega, which is close to the tree's for most contracts
+* On the 960 contract test grid at 101 steps, 781 contracts solve with 3.4 evaluations on
+  average and 19 at worst. The grid reaches further from the money and to lower vols than the
+  benchmark set
+
+### Before and after
+
+The change adds `american_implied_vol`, its tests and its benchmark row and changes no existing
+pricing or solver code. Three runs before and three after, median of the three, on battery
+power. The machine was much slower in the second and third after runs than in any before run,
+which moves every row, including rows whose code did not change.
+
+| Operation | Before, ns | After, ns |
+|---|---:|---:|
+| Black Scholes price | 41.3 | 54.0 |
+| Black Scholes price, batch | 25.0 | 29.5 |
+| Price and 5 Greeks | 46.0 | 55.0 |
+| Black 76 price | 46.6 | 54.7 |
+| Black 76 price and 5 Greeks | 47.8 | 56.9 |
+| Implied vol | 240.6 | 267.0 |
+| Implied vol, batch | 138.9 | 178.9 |
+| Option chain, parse | 165.4 | 219.2 |
+| Option chain, parse and solve | 308.2 | 399.4 |
+| American option, CRR with 500 steps | 142,261 | 185,348 |
+| American option, Leisen Reimer with 501 steps | 134,686 | 160,763 |
+| American implied vol, Leisen Reimer with 201 steps | | 84,436 |
+
+The first run of each set was the fastest in that set, and those two agree closely. Before it
+gave 41.3, 22.4, 41.3, 217.1 and 127,914 ns for the price, the
+batch, the Greeks, implied vol and the Leisen Reimer tree, and after it gave 40.7, 22.5, 40.8,
+215.2 and 127,919 ns, all within 1.5 percent. Implied vol needs 3.83 evaluations on average and
+16 at worst in all six runs, and the batch solver differs from the scalar one on no row. The
+checksum changed because it now also sums the American implied vols. The README tables for
+the other rows still show the earlier runs.
+
 ## Charts
 
 `make plots` redraws the five README charts. The price, delta and gamma charts are

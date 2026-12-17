@@ -7,6 +7,7 @@
 #include <limits>
 #include <numbers>
 
+#include "optio/binomial.hpp"
 #include "optio/black_scholes.hpp"
 #include "optio/fast_math.hpp"
 
@@ -110,6 +111,111 @@ IvResult implied_vol(const Contract& c, double market_price, const IvOptions& o)
     const double vega = pg.greeks.vega;
     const double newton = vega > 1e-12 ? sigma - diff / vega : lo - 1.0;  // force bisection
     sigma = (newton > lo && newton < hi) ? newton : 0.5 * (lo + hi);
+  }
+  result.status = IvStatus::NoConvergence;
+  return result;
+}
+
+namespace {
+
+// binomial_price returned NaN at sigma. True when sigma is presumed below the root: d1 and d2
+// have the same sign, |m| >= v^2 / 2 with m = ln(S/K) + (r - q)T and v = sigma sqrt(T), so the
+// price sits near its zero vol limit. Otherwise vol dominates and sigma is presumed above it.
+// For a huge sigma v * v is infinite, which correctly gives false.
+bool unbuilt_tree_is_below_root(const Contract& c, double sigma) noexcept {
+  const double v = sigma * std::sqrt(c.expiry);
+  const double m = std::log(c.spot / c.strike) + (c.rate - c.dividend) * c.expiry;
+  return std::fabs(m) >= 0.5 * v * v;
+}
+
+}  // namespace
+
+IvResult american_implied_vol(const Contract& c, double market_price, int steps,
+                              const IvOptions& o) noexcept {
+  IvResult result;
+  if (!is_valid(c) || c.expiry <= 0.0 || !std::isfinite(market_price) || !options_ok(o) ||
+      steps < 1 || steps > kMaxBinomialSteps) {
+    return result;
+  }
+
+  // An American option is worth at least immediate exercise and at least the European option,
+  // and at most the spot (a call) or the strike (a put), each taken at its largest over the
+  // life of the option, which matters only for a negative dividend yield or rate.
+  const bool call = c.type == OptionType::Call;
+  const PriceBounds european = bs_bounds(c);
+  const double exercise_now = std::max(call ? c.spot - c.strike : c.strike - c.spot, 0.0);
+  if (market_price <= std::max(exercise_now, european.lower)) {
+    result.status = IvStatus::BelowIntrinsic;
+    return result;
+  }
+  if (market_price >= std::max(european.upper, call ? c.spot : c.strike)) {
+    result.status = IvStatus::AboveUpperBound;
+    return result;
+  }
+
+  // The bracket ends start at 0 and sigma_max, which are never priced. An end counts as
+  // evaluated once a finite tree price lands on that side of the target.
+  double lo = 0.0;
+  double hi = o.sigma_max;
+  bool lo_evaluated = false;
+  bool hi_evaluated = false;
+  bool any_finite = false;
+  const IvResult european_iv = implied_vol(c, market_price, o);
+  double sigma = european_iv.status == IvStatus::Ok ? european_iv.sigma : 0.5 * (lo + hi);
+  if (!(sigma > lo && sigma < hi)) sigma = 0.5 * (lo + hi);
+  // The previous finite evaluation, for the secant.
+  double prev_sigma = 0.0;
+  double prev_diff = 0.0;
+  bool have_prev = false;
+
+  const auto finish = [&](double root) {
+    if (!any_finite) {
+      result.status = IvStatus::InvalidInput;
+    } else if (!lo_evaluated) {
+      result.status = IvStatus::BelowIntrinsic;
+    } else if (!hi_evaluated) {
+      result.status = IvStatus::AboveUpperBound;
+    } else {
+      result.status = IvStatus::Ok;
+    }
+    result.sigma = result.status == IvStatus::Ok ? root : 0.0;
+    return result;
+  };
+
+  for (int i = 1; i <= o.max_iterations; ++i) {
+    const double price = binomial_price(c, sigma, steps, Exercise::American, Tree::LeisenReimer);
+    result.iterations = i;
+    double slope = 0.0;
+    double diff = 0.0;
+    if (std::isfinite(price)) {
+      any_finite = true;
+      diff = price - market_price;
+      if (std::fabs(diff) <= o.price_tolerance) {
+        lo_evaluated = hi_evaluated = true;  // a hit brackets the root on its own
+        return finish(sigma);
+      }
+      if (diff > 0.0) {
+        hi = sigma;
+        hi_evaluated = true;
+      } else {
+        lo = sigma;
+        lo_evaluated = true;
+      }
+      // Secant through the last two finite evaluations, or the Black Scholes vega at first.
+      slope = have_prev && sigma != prev_sigma ? (diff - prev_diff) / (sigma - prev_sigma)
+                                               : bs_price_and_greeks(c, sigma).greeks.vega;
+      prev_sigma = sigma;
+      prev_diff = diff;
+      have_prev = true;
+    } else if (unbuilt_tree_is_below_root(c, sigma)) {
+      lo = sigma;
+    } else {
+      hi = sigma;
+    }
+    if (hi - lo <= o.sigma_tolerance) return finish(0.5 * (lo + hi));
+    // A slope of 0, negative or NaN fails the test and forces bisection, as does a NaN price.
+    const double step = slope > 1e-12 ? sigma - diff / slope : lo - 1.0;
+    sigma = (step > lo && step < hi) ? step : 0.5 * (lo + hi);
   }
   result.status = IvStatus::NoConvergence;
   return result;

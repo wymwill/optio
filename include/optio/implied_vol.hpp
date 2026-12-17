@@ -79,6 +79,40 @@ struct IvBatch {
 void implied_vol_batch(const IvBatch& in, std::span<IvResult> out,
                        const IvOptions& options = {}) noexcept;
 
+/// The implied vol of an AMERICAN option: the sigma at which
+/// binomial_price(c, sigma, steps, Exercise::American, Tree::LeisenReimer) equals market_price.
+///
+/// The tree has no closed form vega, so the step is a secant through the last two evaluations
+/// instead of Newton, with the safeguards of implied_vol around it:
+///   * A bracket [lo, hi] starts at [0, sigma_max]. Each evaluation moves one end onto sigma,
+///     so the bracket shrinks with every evaluation and the solver cannot diverge.
+///   * A step that leaves the bracket, or a secant slope that is not positive, becomes a
+///     bisection. Before there are two evaluations the slope is the Black Scholes vega.
+///   * It stops when |tree price - target| <= price_tolerance, or when the bracket is narrower
+///     than sigma_tolerance. `iterations` counts every tree evaluation.
+///   * The starting guess is the European implied vol of the same price, one call to
+///     implied_vol that is not counted in `iterations`. An American price is at least the
+///     European price, so that guess lies at or a little above the root.
+///
+/// Statuses:
+///   * InvalidInput as for implied_vol, or steps outside [1, kMaxBinomialSteps], or the tree
+///     could not be built at any sigma the solver tried
+///   * BelowIntrinsic when market_price <= max(immediate exercise value, European lower bound),
+///     or when the tree price stays above the target down to the bottom of the bracket
+///   * AboveUpperBound when market_price >= the American upper bound (S max(1, e^{-qT}) for a
+///     call, K max(1, e^{-rT}) for a put), or when the root lies above sigma_max
+///   * Ok only when the root is bracketed by two tree evaluations, one on each side, or one
+///     evaluation hits the price within price_tolerance
+///
+/// Where binomial_price returns NaN because the tree cannot be built at sigma, the solver takes
+/// sigma to lie below the root when |ln(S/K) + (r - q)T| >= v^2 / 2 with v = sigma sqrt(T), the
+/// side where moneyness and not vol sets the price, and above the root otherwise.
+///
+/// Even steps are raised by one, as binomial_price does. Each evaluation costs O(steps^2) and
+/// allocates one array of steps + 1 doubles inside binomial_price. Never NaN, never throws.
+[[nodiscard]] IvResult american_implied_vol(const Contract& c, double market_price, int steps,
+                                            const IvOptions& options = {}) noexcept;
+
 [[nodiscard]] const char* to_string(IvStatus status) noexcept;
 
 }  // namespace optio

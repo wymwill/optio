@@ -382,6 +382,74 @@ TEST_SUITE("robustness") {
     CHECK(valid_contracts > kRounds / 20);
   }
 
+  TEST_CASE("American implied vol on hostile inputs, seeded") {
+    // Its own seed, so the rounds of the test above keep their inputs. Small trees keep the run
+    // short under the sanitizers.
+    Fuzz fuzz(20261217);
+    constexpr int kRounds = 20'000;
+    constexpr std::array kSteps = {INT_MIN, -1, 0, 1, 2, 7, 25, kMaxBinomialSteps + 1};
+    int solved = 0;
+    for (int round = 0; round < kRounds; ++round) {
+      const Contract c = fuzz.contract();
+      const int steps = kSteps[fuzz.index(kSteps.size())];
+      const bool steps_ok = steps >= 1 && steps <= kMaxBinomialSteps;
+      double target = 0.0;
+      switch (fuzz.index(3)) {
+        case 0:
+          target = is_valid(c) && steps_ok ? binomial_price(c, 2.0 * fuzz.unit(), steps,
+                                                            Exercise::American, Tree::LeisenReimer)
+                                           : fuzz.wild();
+          break;
+        case 1:
+          target = is_valid(c) ? bs_price(c, 2.0 * fuzz.unit()) : fuzz.wild();
+          break;
+        default:
+          target = fuzz.wild();
+      }
+      IvOptions options;
+      const bool hostile_options = fuzz.index(8) == 0;
+      if (hostile_options) {
+        options.price_tolerance = fuzz.wild();
+        options.sigma_tolerance = fuzz.wild();
+        options.sigma_max = fuzz.wild();
+        options.max_iterations = std::array{INT_MIN, -1, 0, 1, 2, 5, 100}[fuzz.index(7)];
+      }
+      CAPTURE(round);
+      CAPTURE(c.spot);
+      CAPTURE(c.strike);
+      CAPTURE(c.expiry);
+      CAPTURE(c.rate);
+      CAPTURE(c.dividend);
+      CAPTURE(steps);
+      CAPTURE(target);
+      const IvResult iv = american_implied_vol(c, target, steps, options);
+
+      const bool options_ok = std::isfinite(options.sigma_max) && options.sigma_max > 0.0 &&
+                              options.price_tolerance >= 0.0 && options.sigma_tolerance >= 0.0 &&
+                              options.max_iterations >= 1;
+      const auto s = static_cast<int>(iv.status);
+      REQUIRE(s >= static_cast<int>(IvStatus::Ok));
+      REQUIRE(s <= static_cast<int>(IvStatus::NoConvergence));
+      CHECK(!std::isnan(iv.sigma));
+      CHECK(iv.iterations >= 0);
+      if (!is_valid(c) || c.expiry <= 0.0 || !std::isfinite(target) || !options_ok || !steps_ok) {
+        CHECK(iv.status == IvStatus::InvalidInput);
+      }
+      if (iv.status == IvStatus::Ok) {
+        CHECK(iv.sigma > 0.0);
+        CHECK(iv.sigma <= options.sigma_max);
+        CHECK(iv.iterations >= 1);
+        CHECK(iv.iterations <= options.max_iterations);
+        ++solved;
+      } else {
+        CHECK(iv.sigma == 0.0);
+      }
+      if (!hostile_options) CHECK(iv.status != IvStatus::NoConvergence);
+    }
+    MESSAGE(kRounds << " rounds, " << solved << " American implied vols solved");
+    CHECK(solved > kRounds / 50);
+  }
+
   TEST_CASE("math helpers on hostile inputs") {
     Fuzz fuzz(7);
     for (int i = 0; i < 200'000; ++i) {

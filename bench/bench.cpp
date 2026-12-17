@@ -12,6 +12,9 @@
 // A convergence table prices European options with both binomial trees at several step
 // counts and reports the largest error against the closed form and the median ns per price.
 //
+// An American implied vol row prices the first contracts with a 201 step Leisen-Reimer tree and
+// times american_implied_vol recovering their vols, counting tree evaluations per solve.
+//
 // A chain row times `optio chain`'s work without the file: parsing CSV quote lines held in
 // memory with parse_chain_row, taking each mid and solving them all with implied_vol_batch.
 //
@@ -539,6 +542,42 @@ int main(int argc, char** argv) {
                                  optio::Tree::LeisenReimer);
   });
 
+  // American implied vol: the first contracts priced American with a Leisen-Reimer tree of
+  // kAmSteps steps, kept only when that price is clear of the American bounds, then solved.
+  constexpr int kAmSteps = 201;
+  std::vector<Input> am_inputs;
+  for (const Input& in : tree_inputs) {
+    const optio::Contract& c = in.contract;
+    Input am = in;
+    am.price = optio::binomial_price(c, in.sigma, kAmSteps, optio::Exercise::American,
+                                     optio::Tree::LeisenReimer);
+    const bool call = c.type == optio::OptionType::Call;
+    const double lower = std::max(std::max(call ? c.spot - c.strike : c.strike - c.spot, 0.0),
+                                  optio::bs_bounds(c).lower);
+    if (am.price - lower > 1e-6) am_inputs.push_back(am);
+  }
+  int am_iterations = 0;
+  int am_worst = 0;
+  const double t_am_iv = median_ns_per_call(am_inputs, reps, checksum, [&](const Input& in) {
+    const auto iv = optio::american_implied_vol(in.contract, in.price, kAmSteps);
+    am_iterations += iv.iterations;
+    am_worst = std::max(am_worst, iv.iterations);
+    return iv.sigma;
+  });
+  std::size_t am_unsolved = 0;
+  double worst_am_error = 0.0;
+  for (const Input& in : am_inputs) {
+    const optio::IvResult iv = optio::american_implied_vol(in.contract, in.price, kAmSteps);
+    if (iv.status != optio::IvStatus::Ok) {
+      ++am_unsolved;
+    } else {
+      worst_am_error = std::max(worst_am_error, std::fabs(iv.sigma - in.sigma));
+    }
+  }
+  const double am_avg_iterations =
+      static_cast<double>(am_iterations) /
+      static_cast<double>(am_inputs.size() * static_cast<std::size_t>(reps + 1));
+
   // Error against steps for both trees, European so the closed form is the exact answer.
   // Odd step counts, because Leisen-Reimer needs them, and CRR gets the same counts.
   const std::vector<Input> conv_inputs(inputs.begin(), inputs.begin() + (quick ? 10 : 200));
@@ -671,6 +710,8 @@ int main(int argc, char** argv) {
   row("option chain, parse and solve", t_chain);
   std::printf("| American put/call, CRR 500 steps | %.0f | %.1fK |\n", t_tree, 1e6 / t_tree);
   std::printf("| American put/call, Leisen-Reimer 501 steps | %.0f | %.1fK |\n", t_lr, 1e6 / t_lr);
+  std::printf("| American implied vol, Leisen-Reimer %d steps | %.0f | %.1fK |\n", kAmSteps,
+              t_am_iv, 1e6 / t_am_iv);
   std::printf(
       "\n| European, %zu contracts, steps | CRR max error | CRR ns | Leisen-Reimer max error | "
       "Leisen-Reimer ns |\n|---|---:|---:|---:|---:|\n",
@@ -770,8 +811,13 @@ int main(int argc, char** argv) {
   std::printf(
       "option chain: %zu rows, %zu failed to parse, %zu not solved, worst sigma error %.2e\n",
       chain.lines.size(), chain_bad_rows, chain_unsolved, worst_chain_error);
+  std::printf(
+      "american implied vol: %zu contracts, %.2f tree evaluations on average, %d at worst, %zu "
+      "not solved, worst sigma error %.2e\n",
+      am_inputs.size(), am_avg_iterations, am_worst, am_unsolved, worst_am_error);
   return worst_iv_error < 1e-6 && worst_batch_error < 1e-6 && chain_bad_rows == 0 &&
-                 chain_unsolved == 0 && worst_chain_error < 1e-6
+                 chain_unsolved == 0 && worst_chain_error < 1e-6 && am_unsolved == 0 &&
+                 worst_am_error < 1e-6
              ? 0
              : 1;
 }

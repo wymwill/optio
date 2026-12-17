@@ -66,7 +66,8 @@ if(OPTIO_BUILD_TESTS)
     tests/test_main.cpp tests/black_scholes_test.cpp tests/implied_vol_test.cpp
     tests/binomial_test.cpp tests/batch_test.cpp tests/fast_math_test.cpp
     tests/robustness_test.cpp tests/black76_test.cpp tests/batch_pool_test.cpp
-    tests/implied_vol_batch_test.cpp tests/quantlib_test.cpp tests/chain_test.cpp)
+    tests/implied_vol_batch_test.cpp tests/quantlib_test.cpp tests/chain_test.cpp
+    tests/american_iv_test.cpp)
   target_link_libraries(optio_tests PRIVATE optio doctest::doctest)
   target_compile_definitions(optio_tests PRIVATE
     OPTIO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

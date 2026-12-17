@@ -6,7 +6,7 @@
 Optio is a C++20 option pricing library. It computes Black Scholes Merton prices and all five
 Greeks in about 28 ns, prices options on futures with Black 76 at the same speed, prices arrays
 of contracts with SIMD in about 15 ns each and splits them across a fixed thread pool, solves for implied volatility with a solver that
-cannot diverge, one at a time or many at once with SIMD, reads an option chain from a CSV file and solves the vol of every quote, and prices American early exercise with two binomial trees. Every formula is checked against textbook
+cannot diverge, one at a time or many at once with SIMD, reads an option chain from a CSV file and solves the vol of every quote, prices American early exercise with two binomial trees and inverts the American tree price to an implied vol. Every formula is checked against textbook
 values, no arbitrage identities and finite differences, and every number in this README is
 reproduced by one command.
 
@@ -42,6 +42,11 @@ reproduced by one command.
   Peizer Pratt inversion to center the tree on the strike, so its European error falls like 1
   over steps squared instead of 1 over steps. Neither tree calls the closed form price, so
   comparing them is a real test
+* **Implied vol for American options.** `american_implied_vol` inverts the American price of
+  the Leisen Reimer tree. The tree has no closed form vega, so it takes secant steps inside the
+  same shrinking bracket as the European solver and bisects when a step would leave it. It
+  starts from the European implied vol of the same price, so the 988 benchmark contracts need
+  3.71 tree evaluations on average
 * **No exceptions and no global state.** Failures are return values and every function is pure
 * **A stated input domain.** Spot and strike from `1e-50` to `1e50`, rates and dividends up to
   500% a year either way, expiries up to 100 years. Inside it no function returns NaN, and a
@@ -78,6 +83,7 @@ The components and data flow are described in [docs/ARCHITECTURE.md](docs/ARCHIT
 | Black 76 | Matches references, parity and derivatives | Haug and Hull examples, the textbook formula and put call parity on 480 contracts, all five Greeks against finite differences |
 | Implied vol | Always converges | Round trip on 816 grid cases, 5.2 price evaluations on average, 18 at worst, counting every one |
 | Batch implied vol | Matches the scalar solver | 6,724 grid rows at, inside and beyond the bounds, the same status on every row and the same evaluation count, 2,330 solved with sigma within the stopping tolerance, plus 60,000 random rows |
+| American implied vol | Recovers the vol it was priced at | Round trip on 781 grid contracts at 101 steps, the tree price at the solved vol within `1e-10` of the target, 3.4 tree evaluations on average and 19 at worst, prices the tree cannot reach reported by status, plus 20,000 seeded hostile rounds |
 | Option chain | Recovers the smile it was priced from | A synthetic 194 quote chain within `3.5e-8` in vol, a second smile in the test within `max(1e-8, 1e-9 / vega)`, bad quotes reported by status, and 20,000 random lines parsed without a crash under the sanitizers |
 | American exercise | American at least European, at least intrinsic | Both binomial trees on the grid, and an American call without dividends equals the European one |
 | Leisen Reimer tree | Converges like 1 over steps squared | Error falls by more than 3.5 each time the steps double, and it is within `1e-4` of Black Scholes on all 960 grid contracts at 501 steps |
@@ -313,6 +319,26 @@ and the batch implied vol row took 125.8 ns.
 
 * Reading the text costs more than solving it. Each row's four numbers go through `strtod`
 * Adding the chain changed no other row by more than 1.2%. The before and after table is in
+  [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+
+### American implied vol
+
+`make bench` prices the first 1,000 benchmark contracts as American options with a 201 step
+Leisen Reimer tree, keeps the 988 whose price is more than `1e-6` above the American lower
+bound, and times `american_implied_vol` recovering their vols at the same step count. These are
+the median of three runs on battery in one session, with the machine slowing from run to run.
+
+| Operation | ns per solve | Solves per second |
+|---|---:|---:|
+| American implied vol, Leisen Reimer with 201 steps | 84,436 | 11.8K |
+| American option price, Leisen Reimer with 501 steps, same runs | 160,763 | 6.2K |
+
+* A solve needs 3.71 tree evaluations on average and 10 at worst, and all 988 vols come back
+  within `5.5e-8`
+* The time is almost all tree. In the fastest run the solve took 75,659 ns, which is 3.71
+  evaluations of about 20,400 ns each, while the European implied vol that gives the starting
+  guess takes about 215 ns
+* The cost grows with the square of the steps, like the tree. The before and after table is in
   [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 
 ### Latency per call

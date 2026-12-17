@@ -15,7 +15,7 @@ allocates and starts its threads once when it is constructed and never again.
 | Fast math | `optio/fast_math.hpp` | `exp`, `log` and N(x) as inline arithmetic so loops vectorize |
 | Batch pricing | `optio/batch.hpp` | Black Scholes prices for a structure of arrays, vectorized |
 | Batch pool | `optio/batch_pool.hpp` | The batch split across a fixed pool of threads |
-| Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure, one contract or a structure of arrays |
+| Implied volatility | `optio/implied_vol.hpp` | Safeguarded Newton solver with a status for every failure, one contract or a structure of arrays, and a bracketed secant solver that inverts the American Leisen Reimer tree |
 | Binomial trees | `optio/binomial.hpp` | Cox Ross Rubinstein and Leisen Reimer pricers for American and European exercise |
 | Option chain | `optio/chain.hpp` | Reads the header and quote lines of a CSV option chain and takes each quote's mid |
 
@@ -37,7 +37,7 @@ allocates and starts its threads once when it is constructed and never again.
 ```
 
 Dependencies only point down. `batch_pool` calls `batch`. `chain` needs only `types`, and the
-CLI passes what it reads to `implied_vol_batch`. `implied_vol` and `black76` call `black_scholes`, and every module uses
+CLI passes what it reads to `implied_vol_batch`. `implied_vol` and `black76` call `black_scholes`, `american_implied_vol` also calls `binomial`, and every module uses
 `types` and `normal`. The binomial tree is deliberately independent of the closed form, so
 comparing the two is a real test and not a tautology.
 
@@ -94,6 +94,19 @@ with masks in place of the scalar solver's branches, and the price and vega come
 `fast_math.hpp` so clang vectorizes it. After each step a second loop writes each lane's
 result and packs the lanes still running to the front, so the next step only touches those.
 
+**American implied volatility.** `american_implied_vol` inverts the American price of the
+Leisen Reimer tree at a given step count. The tree has no closed form vega, so the step is a
+secant through the last two tree evaluations, and the first step uses the Black Scholes vega.
+The safeguards are those of `implied_vol`. A bracket starting at `[0, sigma_max]` shrinks with
+every evaluation, and a step that leaves it, or a slope that is not positive, becomes a
+bisection. The starting guess is the European implied vol of the same price, which costs one
+closed form solve and lies at or a little above the root, since early exercise only adds value.
+Prices at or outside the American bounds are rejected before any tree is built. A root counts
+as found only when one evaluation hits the price or two evaluations bracket it, so a price the
+tree cannot reach is reported as `BelowIntrinsic` or `AboveUpperBound` and never returned as a
+vol. Where the tree cannot be built at a trial vol, the solver decides from d1 and d2 which side
+of the root that vol lies on.
+
 **Option chain.** `optio chain FILE.csv --spot S` reads the file line by line in the CLI.
 `parse_chain_header` finds the strike, type, expiry, bid and ask columns by name in the first
 line that is not blank or a comment, and `parse_chain_row` reads each later line by that
@@ -119,7 +132,7 @@ For European exercise clang vectorizes the rollback.
 ## Error handling
 
 The library never throws. Functions with a natural failure mode report it in their return
-value. `implied_vol` returns an `IvStatus` (`InvalidInput`, `BelowIntrinsic`,
+value. `implied_vol`, `implied_vol_batch` and `american_implied_vol` return an `IvStatus` (`InvalidInput`, `BelowIntrinsic`,
 `AboveUpperBound` or `NoConvergence`), and `binomial_price` returns NaN for inputs that would
 make the tree invalid, open to arbitrage or too wide for a double. The closed form functions
 document their preconditions and handle the degenerate limits (T = 0 and sigma = 0)
@@ -131,7 +144,7 @@ within 5 either way and expiry between 0 and 100 years. Those limits keep `S e^{
 `K e^{-rT}` and `ln(S/K)` finite, so inside the domain no result is NaN for any finite sigma.
 The formulas are arranged so huge or tiny values cannot meet as infinity minus infinity or
 zero over zero. d1 is written without sigma squared, and gamma divides by S before dividing
-by sigma sqrt(T). `implied_vol` and `binomial_price` check the domain themselves. The closed
+by sigma sqrt(T). `implied_vol`, `american_implied_vol` and `binomial_price` check the domain themselves. The closed
 form pricers leave it to the caller, which keeps the check out of the hot path.
 
 ## Build
